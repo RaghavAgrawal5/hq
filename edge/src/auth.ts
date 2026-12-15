@@ -216,6 +216,25 @@ export function isHttpsRequest(request: Request): boolean {
   }
 }
 
+export function resolveSessionCookieSameSite(
+  env: Pick<Env, "DASHBOARD_ORIGIN" | "WORKER_ORIGIN">,
+  requestUrl: string,
+  secure: boolean
+): "None" | "Lax" {
+  if (!secure) return "Lax";
+  try {
+    const dashboardHost = new URL(
+      env.DASHBOARD_ORIGIN || "http://localhost:5173"
+    ).host.toLowerCase();
+    const workerHost = new URL(
+      env.WORKER_ORIGIN || requestUrl
+    ).host.toLowerCase();
+    return dashboardHost !== workerHost ? "None" : "Lax";
+  } catch {
+    return "Lax";
+  }
+}
+
 export function buildGitHubOAuthAuthorizeUrl(env: Env, state: string): string {
   const oauthBase = (env.GITHUB_OAUTH_BASE || "https://github.com").replace(/\/+$/, "");
   const workerOrigin = (env.WORKER_ORIGIN || "http://localhost:8787").replace(/\/+$/, "");
@@ -496,7 +515,7 @@ export async function startDeviceAuthorization(
     repo: string;
     agent_runtime: AgentRuntime;
   },
-  dashboardOrigin: string,
+  workerOrigin: string,
   nowMs = Date.now()
 ): Promise<
   | {
@@ -542,8 +561,8 @@ export async function startDeviceAuthorization(
     )
     .run();
 
-  const base = dashboardOrigin.replace(/\/+$/, "");
-  const verificationUri = `${base}/device`;
+  const base = workerOrigin.replace(/\/+$/, "");
+  const verificationUri = `${base}/auth/device`;
   return {
     ok: true,
     data: {
@@ -554,6 +573,49 @@ export async function startDeviceAuthorization(
       expires_in: Math.floor(DEVICE_CODE_TTL_MS / 1000),
       interval: DEVICE_POLL_INTERVAL_SECONDS,
     },
+  };
+}
+
+export interface DeviceAuthLookupRecord {
+  user_code: string;
+  device_id: string;
+  repo: string;
+  agent_runtime: string;
+  status: string;
+  approved_by: string | null;
+  expires_at_ms: number;
+  created_at_ms: number;
+  expired: boolean;
+}
+
+export async function lookupDeviceAuthorizationByUserCode(
+  db: D1Database,
+  userCode: string,
+  nowMs = Date.now()
+): Promise<DeviceAuthLookupRecord | null> {
+  const normalizedCode = userCode.trim().toUpperCase();
+  if (!normalizedCode) return null;
+  const row = await db
+    .prepare(
+      `SELECT user_code, device_id, repo, agent_runtime, status, approved_by, expires_at_ms, created_at_ms
+       FROM device_auth_codes WHERE user_code = ?`
+    )
+    .bind(normalizedCode)
+    .first<{
+      user_code: string;
+      device_id: string;
+      repo: string;
+      agent_runtime: string;
+      status: string;
+      approved_by: string | null;
+      expires_at_ms: number;
+      created_at_ms: number;
+    }>();
+
+  if (!row) return null;
+  return {
+    ...row,
+    expired: row.expires_at_ms <= nowMs,
   };
 }
 

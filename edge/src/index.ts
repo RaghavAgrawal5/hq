@@ -6,11 +6,14 @@ import {
   buildGitHubOAuthAuthorizeUrl,
   buildSetCookieHeader,
   constantTimeEqualString,
+  DeviceAuthLookupRecord,
   exchangeGitHubOAuthCode,
   isHttpsRequest,
+  lookupDeviceAuthorizationByUserCode,
   OAUTH_STATE_COOKIE_NAME,
   parseCookies,
   pollDeviceAuthorization,
+  resolveSessionCookieSameSite,
   SESSION_COOKIE_NAME,
   signSessionCookie,
   startDeviceAuthorization,
@@ -671,6 +674,459 @@ app.get("/api/repos/:owner/:repo/gotchas", async (c) => {
 // 4.2 Read-Only Browser OAuth Session & Device Pairing Auth
 // ============================================================================
 
+function resolveWorkerOrigin(env: Env, requestUrl: string): string {
+  const configured = env.WORKER_ORIGIN?.trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  return new URL(requestUrl).origin.replace(/\/+$/, "");
+}
+
+function resolveDashboardOrigin(env: Env): string {
+  return (env.DASHBOARD_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
+}
+
+function normalizeOrigin(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedFormOrigin(request: Request, workerOrigin: string): boolean {
+  const allowed = new Set<string>();
+  const normWorker = normalizeOrigin(workerOrigin);
+  if (normWorker) allowed.add(normWorker);
+  const normReq = normalizeOrigin(request.url);
+  if (normReq) allowed.add(normReq);
+
+  const originHeader = request.headers.get("Origin");
+  if (originHeader !== null) {
+    const normOrigin = normalizeOrigin(originHeader.trim());
+    return normOrigin !== null && allowed.has(normOrigin);
+  }
+
+  const refererHeader = request.headers.get("Referer");
+  if (refererHeader !== null) {
+    const normReferer = normalizeOrigin(refererHeader.trim());
+    return normReferer !== null && allowed.has(normReferer);
+  }
+
+  return true;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "same-origin",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    },
+  });
+}
+
+function renderHtmlShell(title: string, bodyHtml: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)} — MeshHQ</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #d8dee4;
+      --text: #14171a;
+      --muted: #57606a;
+      --subtle: #f0f2f5;
+      --accent: #14171a;
+      --accent-fg: #ffffff;
+      --ok-bg: #eef7f0;
+      --ok-border: #b7dfc2;
+      --ok-text: #165b2c;
+      --warn-bg: #fdf6e7;
+      --warn-border: #ead29c;
+      --warn-text: #6e4c0b;
+      --err-bg: #fdeeee;
+      --err-border: #f0b9b9;
+      --err-text: #8b1e1e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1014;
+        --card: #151920;
+        --border: #28303b;
+        --text: #edf0f5;
+        --muted: #98a2b0;
+        --subtle: #1c222b;
+        --accent: #edf0f5;
+        --accent-fg: #0d1014;
+        --ok-bg: #11261a;
+        --ok-border: #235336;
+        --ok-text: #8ae0a5;
+        --warn-bg: #271f0f;
+        --warn-border: #59441a;
+        --warn-text: #f0c975;
+        --err-bg: #2a1416;
+        --err-border: #63282e;
+        --err-text: #f59c9c;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 28px;
+    }
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin: 0 0 6px;
+    }
+    h1 {
+      font-size: 20px;
+      font-weight: 600;
+      margin: 0 0 8px;
+      letter-spacing: -0.01em;
+    }
+    p { margin: 0 0 16px; color: var(--muted); }
+    .meta {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 16px 0;
+    }
+    .meta dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 128px 1fr;
+      gap: 8px 12px;
+    }
+    .meta dt { color: var(--muted); font-size: 12px; }
+    .meta dd {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: var(--text);
+      word-break: break-all;
+    }
+    .code-badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--text);
+    }
+    .callout {
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin: 16px 0;
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .callout.ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
+    .callout.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+    .callout.err { background: var(--err-bg); border-color: var(--err-border); color: var(--err-text); }
+    .callout pre, .callout code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+    .callout pre {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: rgba(127, 127, 127, 0.12);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 15px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 16px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      background: var(--subtle);
+      color: var(--text);
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    .btn.danger {
+      background: transparent;
+      color: var(--err-text);
+      border-color: var(--err-border);
+    }
+    .footer {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    ${bodyHtml}
+  </main>
+</body>
+</html>`;
+}
+
+function renderDeviceMetaBlock(
+  userCode: string,
+  device: DeviceAuthLookupRecord | null
+): string {
+  if (!userCode) return "";
+  if (!device) {
+    return `<div class="callout warn">
+      No pending authorization request was found for code <code>${escapeHtml(userCode)}</code>. Check the code printed by <code>mesh-daemon login</code> or start a new login request.
+    </div>`;
+  }
+
+  let statusBanner = "";
+  if (device.status === "approved") {
+    statusBanner = `<div class="callout ok">This device code has already been authorized.</div>`;
+  } else if (device.status === "denied") {
+    statusBanner = `<div class="callout err">This device code was denied.</div>`;
+  } else if (device.expired) {
+    statusBanner = `<div class="callout warn">This device code has expired. Re-run <code>mesh-daemon login</code> to generate a fresh code.</div>`;
+  }
+
+  const remainingMin = Math.max(
+    0,
+    Math.ceil((device.expires_at_ms - Date.now()) / 60_000)
+  );
+  const statusText =
+    device.status === "pending" && !device.expired
+      ? `pending (expires in ~${remainingMin}m)`
+      : device.expired && device.status === "pending"
+        ? "expired"
+        : device.status;
+
+  return `${statusBanner}
+  <div class="meta">
+    <dl>
+      <dt>User Code</dt>
+      <dd><span class="code-badge">${escapeHtml(device.user_code)}</span></dd>
+      <dt>Device ID</dt>
+      <dd>${escapeHtml(device.device_id)}</dd>
+      <dt>Repository</dt>
+      <dd>${escapeHtml(device.repo)}</dd>
+      <dt>Agent Runtime</dt>
+      <dd>${escapeHtml(device.agent_runtime)}</dd>
+      <dt>Status</dt>
+      <dd>${escapeHtml(statusText)}</dd>
+    </dl>
+  </div>`;
+}
+
+function renderDeviceVerifyPage(params: {
+  userCode: string;
+  device: DeviceAuthLookupRecord | null;
+  oauthConfigured: boolean;
+  authenticatedLogin: string | null;
+  workerOrigin: string;
+  dashboardOrigin: string;
+}): string {
+  const {
+    userCode,
+    device,
+    oauthConfigured,
+    authenticatedLogin,
+    workerOrigin,
+    dashboardOrigin,
+  } = params;
+  const callbackUrl = `${workerOrigin}/auth/github/callback`;
+  const metaHtml = renderDeviceMetaBlock(userCode, device);
+  const canSubmitPending = Boolean(
+    device && device.status === "pending" && !device.expired
+  );
+
+  let mainSection = "";
+
+  if (!authenticatedLogin && !oauthConfigured) {
+    mainSection = `<div class="callout warn">
+      <strong>GitHub OAuth is not configured on this Worker yet.</strong><br />
+      To authorize devices in your browser, create a GitHub OAuth App with the exact callback URL below and upload both secrets to Cloudflare:
+      <pre>Callback URL: ${escapeHtml(callbackUrl)}
+
+npx wrangler secret put GITHUB_OAUTH_CLIENT_ID
+npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET</pre>
+    </div>`;
+  } else if (!authenticatedLogin) {
+    const redirectTarget = userCode
+      ? `/auth/device?user_code=${encodeURIComponent(userCode)}`
+      : "/auth/device";
+    const loginHref = `/auth/github/login?redirect=${encodeURIComponent(redirectTarget)}`;
+    mainSection = `<p>Sign in with your GitHub account to bind this device's Ed25519 key to the repository swarm.</p>
+    <div class="actions">
+      <a class="btn primary" href="${escapeHtml(loginHref)}">Sign in with GitHub to Authorize</a>
+    </div>`;
+  } else {
+    const signedInBanner = `<div class="callout ok">Signed in as <strong>@${escapeHtml(authenticatedLogin)}</strong> (read-only observer session).</div>`;
+    if (canSubmitPending && device) {
+      mainSection = `${signedInBanner}
+      <form method="POST" action="/auth/device/approve">
+        <input type="hidden" name="user_code" value="${escapeHtml(device.user_code)}" />
+        <div class="actions">
+          <button type="submit" name="approve" value="true" class="btn primary">Approve Device</button>
+          <button type="submit" name="approve" value="false" class="btn danger">Deny</button>
+        </div>
+      </form>`;
+    } else {
+      const prefill =
+        userCode && !device ? escapeHtml(userCode) : "";
+      mainSection = `${signedInBanner}
+      <form method="POST" action="/auth/device/approve">
+        <label for="user_code">Device User Code</label>
+        <input id="user_code" name="user_code" type="text" placeholder="XXXX-XXXX" value="${prefill}" required autocomplete="off" spellcheck="false" />
+        <div class="actions">
+          <button type="submit" name="approve" value="true" class="btn primary">Approve Device</button>
+          <button type="submit" name="approve" value="false" class="btn danger">Deny</button>
+        </div>
+      </form>`;
+    }
+  }
+
+  return renderHtmlShell(
+    "Device Authorization",
+    `<p class="eyebrow">MeshHQ Edge · Device Pairing</p>
+    <h1>Authorize CLI Device</h1>
+    <p>Verify the code displayed by <code>mesh-daemon login</code> before registering the device's Ed25519 public key.</p>
+    ${metaHtml}
+    ${mainSection}
+    <div class="footer">
+      <span>Worker: ${escapeHtml(workerOrigin)}</span>
+      <a href="${escapeHtml(dashboardOrigin)}">Open Read-Only Console</a>
+    </div>`
+  );
+}
+
+function renderDeviceResultPage(params: {
+  title: string;
+  heading: string;
+  tone: "ok" | "warn" | "err";
+  message: string;
+  details?: { device_id?: string; repo?: string; approved_by?: string };
+  workerOrigin: string;
+  dashboardOrigin: string;
+  retryHref?: string;
+  retryLabel?: string;
+}): string {
+  const detailsRows: string[] = [];
+  if (params.details?.device_id) {
+    detailsRows.push(
+      `<dt>Device ID</dt><dd>${escapeHtml(params.details.device_id)}</dd>`
+    );
+  }
+  if (params.details?.repo) {
+    detailsRows.push(
+      `<dt>Repository</dt><dd>${escapeHtml(params.details.repo)}</dd>`
+    );
+  }
+  if (params.details?.approved_by) {
+    detailsRows.push(
+      `<dt>Authorized By</dt><dd>${escapeHtml(params.details.approved_by)}</dd>`
+    );
+  }
+  const detailsHtml =
+    detailsRows.length > 0
+      ? `<div class="meta"><dl>${detailsRows.join("")}</dl></div>`
+      : "";
+  const actionHtml = params.retryHref
+    ? `<div class="actions"><a class="btn primary" href="${escapeHtml(params.retryHref)}">${escapeHtml(params.retryLabel ?? "Back to Device Verification")}</a></div>`
+    : `<div class="actions"><a class="btn" href="${escapeHtml(params.dashboardOrigin)}">Open Read-Only Console</a></div>`;
+
+  return renderHtmlShell(
+    params.title,
+    `<p class="eyebrow">MeshHQ Edge · Device Pairing</p>
+    <h1>${escapeHtml(params.heading)}</h1>
+    <div class="callout ${params.tone}">${escapeHtml(params.message)}</div>
+    ${detailsHtml}
+    ${actionHtml}
+    <div class="footer">
+      <span>Worker: ${escapeHtml(params.workerOrigin)}</span>
+      <a href="/auth/device">Pair another device</a>
+    </div>`
+  );
+}
+
 app.get("/auth/github/login", (c) => {
   const reqId = c.get("requestId");
   if (!c.env.GITHUB_OAUTH_CLIENT_ID) {
@@ -756,11 +1212,16 @@ app.get("/auth/github/callback", async (c) => {
 
   const sessionToken = await signSessionCookie(claims, getSessionSecret(c.env));
   const secure = isHttpsRequest(c.req.raw);
+  const sessionSameSite = resolveSessionCookieSameSite(
+    c.env,
+    c.req.url,
+    secure
+  );
   const sessionCookie = buildSetCookieHeader(SESSION_COOKIE_NAME, sessionToken, {
     maxAge: 86400,
     secure,
     httpOnly: true,
-    sameSite: "Lax",
+    sameSite: sessionSameSite,
   });
   const clearStateCookie = buildSetCookieHeader(OAUTH_STATE_COOKIE_NAME, "", {
     maxAge: 0,
@@ -791,16 +1252,17 @@ app.get("/auth/github/callback", async (c) => {
     );
   }
 
-  const redirectPath = state.includes(":")
+  const rawRedirectPath = state.includes(":")
     ? state.slice(state.indexOf(":") + 1)
     : "/";
-  const dashboardOrigin = (
-    c.env.DASHBOARD_ORIGIN || "http://localhost:5173"
-  ).replace(/\/+$/, "");
-  headers.set(
-    "Location",
-    `${dashboardOrigin}${redirectPath.startsWith("/") ? redirectPath : "/"}`
-  );
+  const safeRedirectPath =
+    rawRedirectPath.startsWith("/") && !rawRedirectPath.startsWith("//")
+      ? rawRedirectPath
+      : "/";
+  const targetOrigin = safeRedirectPath.startsWith("/auth/")
+    ? resolveWorkerOrigin(c.env, c.req.url)
+    : resolveDashboardOrigin(c.env);
+  headers.set("Location", `${targetOrigin}${safeRedirectPath}`);
   return new Response(null, { status: 302, headers });
 });
 
@@ -828,6 +1290,11 @@ app.get("/auth/me", async (c) => {
 
 app.post("/auth/logout", (c) => {
   const secure = isHttpsRequest(c.req.raw);
+  const sessionSameSite = resolveSessionCookieSameSite(
+    c.env,
+    c.req.url,
+    secure
+  );
   return new Response(JSON.stringify({ ok: true }), {
     status: 200,
     headers: {
@@ -836,10 +1303,38 @@ app.post("/auth/logout", (c) => {
         maxAge: 0,
         secure,
         httpOnly: true,
-        sameSite: "Lax",
+        sameSite: sessionSameSite,
       }),
     },
   });
+});
+
+app.get("/auth/device", async (c) => {
+  const workerOrigin = resolveWorkerOrigin(c.env, c.req.url);
+  const dashboardOrigin = resolveDashboardOrigin(c.env);
+  const userCode = (c.req.query("user_code") ?? "").trim().toUpperCase();
+  const device = userCode
+    ? await lookupDeviceAuthorizationByUserCode(c.env.DB, userCode)
+    : null;
+  const principal = await authenticateRequest(c.req.raw, c.env);
+  const authenticatedLogin =
+    principal &&
+    (principal.kind === "observer" || principal.kind === "dev_bypass")
+      ? principal.user.login
+      : null;
+
+  const html = renderDeviceVerifyPage({
+    userCode,
+    device,
+    oauthConfigured: Boolean(
+      c.env.GITHUB_OAUTH_CLIENT_ID?.trim() &&
+        c.env.GITHUB_OAUTH_CLIENT_SECRET?.trim()
+    ),
+    authenticatedLogin,
+    workerOrigin,
+    dashboardOrigin,
+  });
+  return htmlResponse(html, 200);
 });
 
 app.post("/auth/device/code", async (c) => {
@@ -864,7 +1359,7 @@ app.post("/auth/device/code", async (c) => {
   const started = await startDeviceAuthorization(
     c.env.DB,
     parsed.data,
-    c.env.DASHBOARD_ORIGIN || "http://localhost:5173"
+    resolveWorkerOrigin(c.env, c.req.url)
   );
   if (!started.ok) {
     return c.json(jsonErrorBody("INVALID_ENVELOPE", started.reason, reqId), 400);
@@ -875,29 +1370,112 @@ app.post("/auth/device/code", async (c) => {
 
 app.post("/auth/device/approve", async (c) => {
   const reqId = c.get("requestId");
+  const contentType = (c.req.header("Content-Type") ?? "").toLowerCase();
+  const isForm = contentType.includes("application/x-www-form-urlencoded");
+  const workerOrigin = resolveWorkerOrigin(c.env, c.req.url);
+  const dashboardOrigin = resolveDashboardOrigin(c.env);
+
+  if (isForm && !isAllowedFormOrigin(c.req.raw, workerOrigin)) {
+    return htmlResponse(
+      renderDeviceResultPage({
+        title: "Forbidden",
+        heading: "Cross-Origin Request Blocked",
+        tone: "err",
+        message:
+          "Device authorization form submissions must originate from this MeshHQ Worker.",
+        workerOrigin,
+        dashboardOrigin,
+        retryHref: "/auth/device",
+      }),
+      403
+    );
+  }
+
   const principal = await authenticateRequest(c.req.raw, c.env);
   if (!principal) {
+    if (isForm) {
+      return htmlResponse(
+        renderDeviceResultPage({
+          title: "Sign In Required",
+          heading: "Authentication Required",
+          tone: "warn",
+          message:
+            "Your browser session has expired or is missing. Sign in with GitHub to authorize this device.",
+          workerOrigin,
+          dashboardOrigin,
+          retryHref: "/auth/device",
+          retryLabel: "Return to Device Verification",
+        }),
+        401
+      );
+    }
     return c.json(
       jsonErrorBody("UNAUTHORIZED", "Browser session required to bind device key", reqId),
       401
     );
   }
   if (principal.kind !== "observer" && principal.kind !== "dev_bypass") {
+    if (isForm) {
+      return htmlResponse(
+        renderDeviceResultPage({
+          title: "Forbidden",
+          heading: "Browser Session Required",
+          tone: "err",
+          message: "Only an authenticated user session can bind devices.",
+          workerOrigin,
+          dashboardOrigin,
+          retryHref: "/auth/device",
+        }),
+        403
+      );
+    }
     return c.json(
       jsonErrorBody("FORBIDDEN", "Only an authenticated user session can bind devices", reqId),
       403
     );
   }
 
-  const raw = await readJsonBody(c.req.raw);
-  if (!raw.ok) {
-    return c.json(
-      jsonErrorBody("INVALID_ENVELOPE", "Request body must be valid JSON", reqId),
-      400
-    );
+  let candidateBody: unknown;
+  if (isForm) {
+    const rawText = await c.req.text();
+    const formParams = new URLSearchParams(rawText);
+    const rawUserCode = (formParams.get("user_code") ?? "").trim();
+    const rawApprove = (formParams.get("approve") ?? "").trim().toLowerCase();
+    let approveValue: boolean | undefined;
+    if (rawApprove === "true" || rawApprove === "1" || rawApprove === "yes") {
+      approveValue = true;
+    } else if (rawApprove === "false" || rawApprove === "0" || rawApprove === "no") {
+      approveValue = false;
+    }
+    candidateBody = { user_code: rawUserCode, approve: approveValue };
+  } else {
+    const raw = await readJsonBody(c.req.raw);
+    if (!raw.ok) {
+      return c.json(
+        jsonErrorBody("INVALID_ENVELOPE", "Request body must be valid JSON", reqId),
+        400
+      );
+    }
+    candidateBody = raw.data;
   }
-  const parsed = DeviceApproveRequestSchema.safeParse(raw.data);
+
+  const parsed = DeviceApproveRequestSchema.safeParse(candidateBody);
   if (!parsed.success) {
+    if (isForm) {
+      return htmlResponse(
+        renderDeviceResultPage({
+          title: "Invalid Request",
+          heading: "Invalid Device Code",
+          tone: "err",
+          message:
+            "Please provide a valid user code and choose Approve Device or Deny.",
+          workerOrigin,
+          dashboardOrigin,
+          retryHref: "/auth/device",
+        }),
+        400
+      );
+    }
     return c.json(
       jsonErrorBody("INVALID_ENVELOPE", "Invalid device approve payload", reqId, {
         issues: parsed.error.issues,
@@ -913,9 +1491,62 @@ app.post("/auth/device/approve", async (c) => {
     principal.user.login
   );
   if (!res.ok) {
+    if (isForm) {
+      return htmlResponse(
+        renderDeviceResultPage({
+          title: "Authorization Failed",
+          heading: "Could Not Complete Authorization",
+          tone: "err",
+          message: res.message,
+          workerOrigin,
+          dashboardOrigin,
+          retryHref: "/auth/device",
+        }),
+        res.status
+      );
+    }
     const code: ErrorCode =
       res.status === 404 ? "TASK_NOT_FOUND" : "INVALID_ENVELOPE";
     return c.json(jsonErrorBody(code, res.message, reqId), res.status);
+  }
+
+  if (isForm) {
+    if (res.approved) {
+      return htmlResponse(
+        renderDeviceResultPage({
+          title: "Device Authorized",
+          heading: "Device Authorized",
+          tone: "ok",
+          message:
+            "You can close this tab; mesh-daemon login will finish automatically.",
+          details: {
+            device_id: res.device_id,
+            repo: res.repo,
+            approved_by: res.approved_by,
+          },
+          workerOrigin,
+          dashboardOrigin,
+        }),
+        200
+      );
+    }
+    return htmlResponse(
+      renderDeviceResultPage({
+        title: "Device Denied",
+        heading: "Device Denied",
+        tone: "warn",
+        message:
+          "Authorization was denied. No device key was registered for this machine.",
+        details: {
+          device_id: res.device_id,
+          repo: res.repo,
+          approved_by: res.approved_by,
+        },
+        workerOrigin,
+        dashboardOrigin,
+      }),
+      200
+    );
   }
 
   return c.json(
