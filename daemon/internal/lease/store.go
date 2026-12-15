@@ -22,6 +22,8 @@ import (
 )
 
 const (
+	SchemaVersion = 2
+
 	DefaultTTLSeconds       = 90
 	DefaultHeartbeatSeconds = 30
 	DefaultSweepInterval    = 5 * time.Second
@@ -150,6 +152,19 @@ func (s *Store) SetClock(fn func() time.Time) {
 
 func (s *Store) nowMs() int64 {
 	return s.nowFunc().UnixMilli()
+}
+
+var canonicalV2Tables = map[string]bool{
+	"room_meta":       true,
+	"board_messages":  true,
+	"agent_presence":  true,
+	"leases":          true,
+	"lease_waiters":   true,
+	"symbol_claims":   true,
+	"active_tasks":    true,
+	"conflict_matrix": true,
+	"contract_rfcs":   true,
+	"gotchas_cache":   true,
 }
 
 func (s *Store) migrate() error {
@@ -301,10 +316,105 @@ CREATE TABLE IF NOT EXISTS gotchas_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_gotchas_module ON gotchas_cache(module, created_at_ms DESC);
 `
-	if _, err := s.db.Exec(ddl); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("lease: begin sqlite migration tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var userVersion int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("lease: read sqlite user_version: %w", err)
+	}
+
+	if userVersion < SchemaVersion {
+		existingTables, err := listUserTablesTx(tx)
+		if err != nil {
+			return fmt.Errorf("lease: inspect sqlite tables: %w", err)
+		}
+		if len(existingTables) > 0 && needsV1ResetTx(tx, existingTables) {
+			for _, tbl := range existingTables {
+				quoted := `"` + strings.ReplaceAll(tbl, `"`, `""`) + `"`
+				if _, err := tx.Exec(`DROP TABLE IF EXISTS ` + quoted); err != nil {
+					return fmt.Errorf("lease: drop legacy table %s: %w", tbl, err)
+				}
+			}
+		}
+	}
+
+	if _, err := tx.Exec(ddl); err != nil {
 		return fmt.Errorf("lease: migrate sqlite schema: %w", err)
 	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+		return fmt.Errorf("lease: set sqlite user_version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("lease: commit sqlite migration: %w", err)
+	}
 	return nil
+}
+
+func listUserTablesTx(tx *sql.Tx) ([]string, error) {
+	rows, err := tx.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		tables = append(tables, name)
+	}
+	return tables, rows.Err()
+}
+
+func hasColumnTx(tx *sql.Tx, table, wantCol string) bool {
+	quoted := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
+	rows, err := tx.Query(`PRAGMA table_info(` + quoted + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil {
+			if strings.EqualFold(name, wantCol) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsV1ResetTx(tx *sql.Tx, existingTables []string) bool {
+	present := make(map[string]bool, len(existingTables))
+	for _, tbl := range existingTables {
+		lower := strings.ToLower(tbl)
+		present[lower] = true
+		if !canonicalV2Tables[lower] {
+			return true
+		}
+	}
+	if present["leases"] && !hasColumnTx(tx, "leases", "handle") {
+		return true
+	}
+	if present["symbol_claims"] && !hasColumnTx(tx, "symbol_claims", "handle") {
+		return true
+	}
+	if present["active_tasks"] && !hasColumnTx(tx, "active_tasks", "assignee_handle") {
+		return true
+	}
+	if present["gotchas_cache"] && !hasColumnTx(tx, "gotchas_cache", "author_handle") {
+		return true
+	}
+	return false
 }
 
 func (s *Store) reloadCaches() error {
