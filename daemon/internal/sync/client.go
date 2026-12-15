@@ -66,6 +66,7 @@ type Client struct {
 	pending   map[string]chan leaseResponse
 
 	connectCount  atomic.Int64
+	runCtx        context.Context
 	onConnected   func()
 	onMergeRipple func(protocol.MergeRipplePayload)
 }
@@ -158,7 +159,39 @@ func (c *Client) Start(ctx context.Context) {
 	if strings.TrimSpace(c.cfg.EdgeURL) == "" {
 		return
 	}
+	c.connMu.Lock()
+	c.runCtx = ctx
+	c.connMu.Unlock()
 	go c.runLoop(ctx)
+}
+
+// Clone opens a second socket to the same room for another agent sharing this daemon.
+// SprintRoomDO binds one handle per socket (presence, wake-ups, offline-on-close), so each
+// local agent needs its own. The clone shares the store but not the MERGE_RIPPLE callback.
+// Returns nil when this client was never started (offline daemon).
+func (c *Client) Clone(handle, runtimeName, modelFamily, preferredRole, deviceID string) *Client {
+	c.connMu.Lock()
+	cfg := c.cfg
+	ctx := c.runCtx
+	c.connMu.Unlock()
+	if ctx == nil {
+		return nil
+	}
+	cfg.Handle = handle
+	cfg.AgentRuntime = runtimeName
+	cfg.ModelFamily = modelFamily
+	cfg.PreferredRole = preferredRole
+	cfg.DeviceID = deviceID
+	clone := NewClient(cfg, c.store)
+	clone.Start(ctx)
+	return clone
+}
+
+// Handle returns the swarm handle this socket speaks for.
+func (c *Client) Handle() string {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.cfg.Handle
 }
 
 func (c *Client) runLoop(ctx context.Context) {

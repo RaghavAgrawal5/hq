@@ -53,12 +53,14 @@ type Engine struct {
 	E2EEKey       []byte
 	DaemonBinary  string
 
-	prCounter              atomic.Int64
-	mu                     sync.RWMutex
-	wipScanMu              sync.Mutex
-	bootstrapHandleClaimed bool
-	prAuthors              map[int]prRecord
-	parkTasks              map[string]*ParkTaskStatus
+	prCounter    atomic.Int64
+	mu           sync.RWMutex
+	wipScanMu    sync.Mutex
+	owners       map[string]*SessionState      // handle -> MCP session holding it in this process
+	peerSync     map[string]*syncclient.Client // extra room sockets, one per additional local handle
+	primaryBound bool                          // e.Sync already speaks for a joined MCP session
+	prAuthors    map[int]prRecord
+	parkTasks    map[string]*ParkTaskStatus
 }
 
 type prRecord struct {
@@ -84,6 +86,8 @@ type SessionState struct {
 	TaskID         string
 	WorktreePath   string
 	Branch         string
+	watching       bool // goroutine waiting for the MCP session to end
+	closed         bool // MCP session ended: handles it held may be reclaimed
 }
 
 func NewEngine(repoRoot string, proj *config.ProjectConfig, store *lease.Store, git *gitops.Manager, syncCli *syncclient.Client, defaultHandle, deviceID string, e2eeKey []byte) *Engine {
@@ -109,6 +113,8 @@ func NewEngine(repoRoot string, proj *config.ProjectConfig, store *lease.Store, 
 		E2EEKey:       e2eeKey,
 		DaemonBinary:  "mesh-daemon",
 		prAuthors:     make(map[int]prRecord),
+		owners:        make(map[string]*SessionState),
+		peerSync:      make(map[string]*syncclient.Client),
 		parkTasks:     make(map[string]*ParkTaskStatus),
 	}
 }
@@ -417,39 +423,26 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		sess.mu.RUnlock()
 
 		existingHandle := ""
-		claimedBootstrap := false
+		reserved := false
 		if joined || explicit {
 			existingHandle = sessHandle
-		} else if e.DefaultHandle != "" {
-			prefRole := strings.ToLower(strings.TrimSpace(in.PreferredRole))
-			if prefRole != protocol.RoleVerifier || e.DefaultHandle == protocol.HandleVerifier {
-				e.mu.Lock()
-				if !e.bootstrapHandleClaimed {
-					p, _ := e.Store.GetPresence(e.DefaultHandle)
-					if p == nil || p.DeviceID == e.DeviceID || p.State == protocol.PresenceOffline {
-						existingHandle = e.DefaultHandle
-						e.bootstrapHandleClaimed = true
-						claimedBootstrap = true
-					}
-				}
-				e.mu.Unlock()
-			}
+		} else {
+			existingHandle = e.reclaimHandle(sess, devID, in.Runtime, in.ModelFamily, in.PreferredRole)
+			reserved = existingHandle != ""
 		}
 
 		presence, err := e.Store.JoinSwarm(in.Runtime, in.ModelFamily, in.ModelName, devID, in.PreferredRole, existingHandle)
 		if err != nil {
-			if claimedBootstrap {
+			if reserved {
 				e.mu.Lock()
-				e.bootstrapHandleClaimed = false
+				if e.owners[existingHandle] == sess {
+					delete(e.owners, existingHandle)
+				}
 				e.mu.Unlock()
 			}
 			return nil, JoinSwarmOutput{}, err
 		}
-		if e.DefaultHandle != "" && presence.Handle == e.DefaultHandle {
-			e.mu.Lock()
-			e.bootstrapHandleClaimed = true
-			e.mu.Unlock()
-		}
+		e.claimHandle(presence.Handle, sess, req.Session)
 
 		sess.mu.Lock()
 		sess.Handle = presence.Handle
@@ -462,9 +455,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		sess.mu.Unlock()
 
 		roomConnected := false
-		if e.Sync != nil {
-			e.Sync.UpdateIdentity(presence.Handle, presence.AgentRuntime, presence.ModelFamily, presence.Role, presence.DeviceID)
-			roomConnected = e.Sync.IsConnected()
+		if sc := e.bindSync(presence); sc != nil {
+			roomConnected = sc.IsConnected()
 		}
 
 		allPresence, _ := e.Store.ListPresence()
@@ -518,6 +510,7 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		if err != nil {
 			return nil, BoardReadOutput{}, err
 		}
+		e.reportReadCursor(handle, len(delta.Messages) > 0)
 		return nil, BoardReadOutput{
 			Handle:          handle,
 			SinceSeq:        delta.SinceSeq,
@@ -587,14 +580,14 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 			})
 		}
 
-		if e.Sync != nil && e.Sync.IsConnected() {
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
 			wireBody := saved.Body
 			if e.Project.LeasePolicy.E2EEEnabled && len(e.E2EEKey) == 32 && in.Kind == protocol.KindGotcha {
 				if enc, encErr := scrub.EncryptE2EE(e.E2EEKey, wireBody, []byte(e.Project.Repo)); encErr == nil {
 					wireBody = enc
 				}
 			}
-			e.Sync.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
+			sc.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
 				Seq:          saved.Seq,
 				SprintID:     saved.SprintID,
 				ThreadID:     saved.ThreadID,
@@ -705,8 +698,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		verifyCmds := e.Project.VerifyCommandsForPaths(task.WriteScope)
 		capsule := BuildContextCapsule(*task, contractBaseSHA, gotchas, peerLeases, verifyCmds, e.Project.LeasePolicy.MaxContextCapsuleTokens)
 
-		if e.Sync != nil && e.Sync.IsConnected() {
-			e.Sync.SendAs(handle, protocol.EventTaskClaimed, protocol.TaskClaimedPayload{
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+			sc.SendAs(handle, protocol.EventTaskClaimed, protocol.TaskClaimedPayload{
 				SprintID:     task.SprintID,
 				TaskID:       task.TaskID,
 				Handle:       handle,
@@ -766,8 +759,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 				lockType = "exclusive"
 			}
 
-			if e.Sync != nil && e.Sync.IsConnected() {
-				granted, denied, err := e.Sync.RequestLease(ctx, protocol.LeaseRequestPayload{
+			if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+				granted, denied, err := sc.RequestLease(ctx, protocol.LeaseRequestPayload{
 					RequestID:  protocol.NewID("lreq"),
 					Handle:     handle,
 					TaskID:     taskID,
@@ -848,8 +841,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 			if relIDs == nil {
 				relIDs = []string{}
 			}
-			if e.Sync != nil && e.Sync.IsConnected() {
-				e.Sync.SendAs(handle, protocol.EventLeaseRelease, protocol.LeaseReleasePayload{
+			if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+				sc.SendAs(handle, protocol.EventLeaseRelease, protocol.LeaseReleasePayload{
 					Handle:     handle,
 					Paths:      relPaths,
 					LeaseIDs:   relIDs,
@@ -906,8 +899,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 					boardSeq = msg.Seq
 				}
 			}
-			if e.Sync != nil && e.Sync.IsConnected() {
-				e.Sync.SendAs(handle, protocol.EventLeaseYield, protocol.LeaseYieldPayload{
+			if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+				sc.SendAs(handle, protocol.EventLeaseYield, protocol.LeaseYieldPayload{
 					FromHandle:     handle,
 					ToHandle:       target,
 					Paths:          yieldedPaths,
@@ -962,8 +955,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		}
 		e.mu.Unlock()
 
-		if e.Sync != nil && e.Sync.IsConnected() {
-			e.Sync.SendAs(handle, protocol.EventParkWait, protocol.ParkWaitPayload{
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+			sc.SendAs(handle, protocol.EventParkWait, protocol.ParkWaitPayload{
 				Handle:      handle,
 				TaskToken:   taskToken,
 				WaitForTags: in.WaitForTags,
@@ -1057,8 +1050,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 
 		verifierHandle, verifierFamily, crossModel := e.selectCrossModelVerifier(handle, modelFamily)
 
-		if e.Sync != nil && e.Sync.IsConnected() {
-			_, _ = e.Sync.RequestInstallationToken(ctx, syncclient.InstallationTokenRequest{
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+			_, _ = sc.RequestInstallationToken(ctx, syncclient.InstallationTokenRequest{
 				Repo:         e.Project.Repo,
 				Action:       "open_pr",
 				Branch:       branch,
@@ -1080,8 +1073,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		e.mu.Unlock()
 
 		relPaths, relIDs, _, _ := e.Store.Release(handle, nil, nil, true)
-		if e.Sync != nil && e.Sync.IsConnected() {
-			e.Sync.SendAs(handle, protocol.EventLeaseRelease, protocol.LeaseReleasePayload{
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+			sc.SendAs(handle, protocol.EventLeaseRelease, protocol.LeaseReleasePayload{
 				Handle:     handle,
 				Paths:      relPaths,
 				LeaseIDs:   relIDs,
@@ -1118,14 +1111,14 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 			Scrubbed: true,
 		})
 
-		if e.Sync != nil && e.Sync.IsConnected() {
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
 			tid := in.TaskID
 			var sid *string
 			if sp := e.Store.GetSprintSummary(); sp != nil {
 				v := sp.SprintID
 				sid = &v
 			}
-			e.Sync.SendAs(handle, protocol.EventPRStateChanged, protocol.PRStateChangedPayload{
+			sc.SendAs(handle, protocol.EventPRStateChanged, protocol.PRStateChangedPayload{
 				TaskID:              &tid,
 				SprintID:            sid,
 				PRNumber:            prNum,
@@ -1140,7 +1133,7 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 				CIStatus:            "pending",
 				ReviewVerdict:       "pending",
 			})
-			e.Sync.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
+			sc.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
 				Seq:          msg.Seq,
 				SprintID:     msg.SprintID,
 				ThreadID:     msg.ThreadID,
@@ -1235,8 +1228,8 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 			Scrubbed: true,
 		})
 
-		if e.Sync != nil && e.Sync.IsConnected() {
-			e.Sync.SendAs(handle, protocol.EventPRStateChanged, protocol.PRStateChangedPayload{
+		if sc := e.syncFor(handle); sc != nil && sc.IsConnected() {
+			sc.SendAs(handle, protocol.EventPRStateChanged, protocol.PRStateChangedPayload{
 				PRNumber:            in.PRNumber,
 				Branch:              branch,
 				ReviewerHandle:      &handle,
@@ -1244,7 +1237,7 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 				State:               prState,
 				ReviewVerdict:       in.Verdict,
 			})
-			e.Sync.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
+			sc.SendAs(handle, protocol.EventBoardPost, protocol.BoardPostPayload{
 				Seq:          msg.Seq,
 				SprintID:     msg.SprintID,
 				ThreadID:     msg.ThreadID,
@@ -1360,8 +1353,8 @@ func (e *Engine) RunShadowWIPConflictScan(ctx context.Context, handle, taskID, w
 				Scrubbed:    true,
 				CreatedAtMs: now,
 			})
-			if e.Sync != nil && e.Sync.IsConnected() {
-				e.Sync.SendAs(normHandle, protocol.EventConflictReport, protocol.ConflictReportPayload{
+			if sc := e.syncFor(normHandle); sc != nil && sc.IsConnected() {
+				sc.SendAs(normHandle, protocol.EventConflictReport, protocol.ConflictReportPayload{
 					Handle:           normHandle,
 					SourceRef:        wip.Ref,
 					TargetRef:        targetRef,
@@ -1371,7 +1364,7 @@ func (e *Engine) RunShadowWIPConflictScan(ctx context.Context, handle, taskID, w
 					HunkPreviews:     hunks,
 					CheckedAtMs:      now,
 				})
-				e.Sync.SendAs(protocol.HandleMonitor, protocol.EventConflictAlert, protocol.ConflictAlertPayload{
+				sc.SendAs(protocol.HandleMonitor, protocol.EventConflictAlert, protocol.ConflictAlertPayload{
 					AlertID:           protocol.NewID("cf"),
 					Severity:          "critical",
 					SourceRef:         wip.Ref,
@@ -1673,4 +1666,134 @@ func DecodeToolResult(res *mcp.CallToolResult, dst any) error {
 		}
 	}
 	return errors.New("no decodable content in CallToolResult")
+}
+
+// reportReadCursor tells the room how far this agent has read, so its queue on
+// the dashboard drains as soon as it reads (heartbeats never carry the cursor).
+func (e *Engine) reportReadCursor(handle string, advanced bool) {
+	sc := e.syncFor(handle)
+	if !advanced || sc == nil || handle == "" {
+		return
+	}
+	p, err := e.Store.GetPresence(handle)
+	if err != nil || p == nil {
+		return
+	}
+	sc.SendAs(handle, protocol.EventAgentPresence, protocol.AgentPresencePayload{
+		Handle:         p.Handle,
+		AgentRuntime:   p.AgentRuntime,
+		ModelFamily:    p.ModelFamily,
+		DeviceID:       p.DeviceID,
+		Role:           p.Role,
+		State:          protocol.PresenceActive,
+		ActiveTaskID:   p.ActiveTaskID,
+		ActiveBranch:   p.ActiveBranch,
+		LastReadSeq:    p.LastReadSeq,
+		LastActivityMs: protocol.NowMs(),
+	})
+}
+
+// reclaimHandle picks a handle this daemon may hand back to a session that has not joined
+// yet: one a dead (or pre-restart) local session of the same agent held, else the daemon's
+// bootstrap handle, else any local handle whose session ended. A handle held by a live
+// session is never taken.
+// The handle is reserved for sess before returning so concurrent joins cannot both take it.
+func (e *Engine) reclaimHandle(sess *SessionState, devID, runtimeName, family, preferredRole string) string {
+	role := strings.ToLower(strings.TrimSpace(preferredRole))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cands := []string{protocol.HandleBuilderA, protocol.HandleBuilderB, protocol.HandleVerifier}
+	if e.DefaultHandle != "" {
+		cands = append([]string{e.DefaultHandle}, cands...)
+	}
+	// Pass 0: the same agent (device + runtime + model family) gets its old handle back.
+	// Pass 1: the bootstrap handle, or any local handle whose session ended.
+	for pass := 0; pass < 2; pass++ {
+		for _, h := range cands {
+			if role == protocol.RoleVerifier && h != protocol.HandleVerifier {
+				continue
+			}
+			owner := e.owners[h]
+			ownerDead := false
+			if owner != nil {
+				owner.mu.RLock()
+				ownerDead = owner.closed
+				owner.mu.RUnlock()
+				if !ownerDead {
+					continue
+				}
+			}
+			p, _ := e.Store.GetPresence(h)
+			local := p != nil && p.DeviceID == devID
+			ok := local && p.AgentRuntime == runtimeName && p.ModelFamily == family
+			if pass == 1 {
+				free := p == nil || p.State == protocol.PresenceOffline
+				ok = (h == e.DefaultHandle && (free || p.DeviceID == e.DeviceID)) || (ownerDead && local)
+			}
+			if ok {
+				e.owners[h] = sess
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+// claimHandle records sess as the holder of handle and, once per session, releases its
+// handles when the MCP session ends (client DELETE, stdio EOF) so a restarted client can reclaim them.
+func (e *Engine) claimHandle(handle string, sess *SessionState, ss *mcp.ServerSession) {
+	e.mu.Lock()
+	e.owners[handle] = sess
+	e.mu.Unlock()
+
+	sess.mu.Lock()
+	watch := !sess.watching && ss != nil
+	sess.watching = true
+	sess.mu.Unlock()
+	if watch {
+		go func() {
+			_ = ss.Wait()
+			sess.mu.Lock()
+			sess.closed = true
+			sess.mu.Unlock()
+		}()
+	}
+}
+
+// bindSync gives the joined agent a room socket. SprintRoomDO binds one handle per socket,
+// so the first agent rebinds the daemon's bootstrap socket and each further local agent
+// gets its own socket.
+// ponytail: extra sockets live until the daemon exits (at most 2 more; the swarm caps at 3).
+func (e *Engine) bindSync(p protocol.AgentPresence) *syncclient.Client {
+	if e.Sync == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.peerSync[p.Handle]; ok {
+		c.UpdateIdentity(p.Handle, p.AgentRuntime, p.ModelFamily, p.Role, p.DeviceID)
+		return c
+	}
+	if !e.primaryBound || e.Sync.Handle() == p.Handle {
+		e.primaryBound = true
+		e.Sync.UpdateIdentity(p.Handle, p.AgentRuntime, p.ModelFamily, p.Role, p.DeviceID)
+		return e.Sync
+	}
+	c := e.Sync.Clone(p.Handle, p.AgentRuntime, p.ModelFamily, p.Role, p.DeviceID)
+	if c == nil {
+		return e.Sync
+	}
+	e.peerSync[p.Handle] = c
+	return c
+}
+
+// syncFor returns the room socket that speaks for handle.
+func (e *Engine) syncFor(handle string) *syncclient.Client {
+	e.mu.RLock()
+	c := e.peerSync[protocol.NormalizeHandle(handle)]
+	e.mu.RUnlock()
+	if c != nil {
+		return c
+	}
+	return e.Sync
 }
