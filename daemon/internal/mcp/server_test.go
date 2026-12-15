@@ -789,3 +789,125 @@ func TestThreeAgentTwoDeviceAutonomousMicroSwarmIntegration(t *testing.T) {
 		t.Fatalf("unexpected verdict output: %+v err=%v", verdictOut, err)
 	}
 }
+
+func TestMultiAgentStreamableHTTPJoinWithDefaultHandleAssignsDistinctHandles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	proj := config.DefaultProjectConfig("meshhq/gate4-join-regression", "main")
+	store, err := lease.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Production config: `mesh-daemon run --handle @builder-a` sets DefaultHandle="@builder-a"
+	engine := NewEngine(t.TempDir(), proj, store, nil, nil, "@builder-a", "dev-shared", nil)
+	ts := httptest.NewServer(engine.HTTPHandler())
+	defer ts.Close()
+
+	connectClient := func(name string) *mcp.ClientSession {
+		t.Helper()
+		cli := mcp.NewClient(&mcp.Implementation{Name: name, Version: "2.0.0"}, nil)
+		sess, err := cli.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             ts.URL + "/mcp",
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = sess.Close() })
+		return sess
+	}
+
+	// Standard MCP clients with NO X-Mesh-Handle header
+	s1 := connectClient("claude-code")
+	s2 := connectClient("antigravity")
+	s3 := connectClient("codex")
+	s4 := connectClient("extra-client")
+	s5 := connectClient("non-join-client")
+
+	// Session 1 joins -> @builder-a
+	r1, err := s1.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "claude_code", "model_family": "anthropic"},
+	})
+	if err != nil {
+		t.Fatalf("session 1 join: %v", err)
+	}
+	var j1 JoinSwarmOutput
+	if err := DecodeToolResult(r1, &j1); err != nil || j1.Handle != "@builder-a" || j1.SwarmSize != 1 {
+		t.Fatalf("expected session 1 -> @builder-a (size 1), got %+v err=%v", j1, err)
+	}
+
+	// Session 2 joins WITHOUT X-Mesh-Handle -> MUST receive @builder-b, NOT overwrite @builder-a!
+	r2, err := s2.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "antigravity", "model_family": "google"},
+	})
+	if err != nil {
+		t.Fatalf("session 2 join: %v", err)
+	}
+	var j2 JoinSwarmOutput
+	if err := DecodeToolResult(r2, &j2); err != nil || j2.Handle != "@builder-b" || j2.SwarmSize != 2 {
+		t.Fatalf("expected session 2 -> @builder-b (size 2), got %+v err=%v", j2, err)
+	}
+
+	// Verify @builder-a presence was preserved (not clobbered by session 2)
+	pA, err := store.GetPresence("@builder-a")
+	if err != nil || pA == nil || pA.AgentRuntime != "claude_code" || pA.ModelFamily != "anthropic" {
+		t.Fatalf("@builder-a presence overwritten: %+v err=%v", pA, err)
+	}
+	pB, err := store.GetPresence("@builder-b")
+	if err != nil || pB == nil || pB.AgentRuntime != "antigravity" || pB.ModelFamily != "google" {
+		t.Fatalf("@builder-b presence missing: %+v err=%v", pB, err)
+	}
+
+	// Session 1 idempotent re-join keeps @builder-a
+	r1Again, err := s1.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "claude_code", "model_family": "anthropic"},
+	})
+	if err != nil {
+		t.Fatalf("session 1 re-join: %v", err)
+	}
+	var j1Again JoinSwarmOutput
+	if err := DecodeToolResult(r1Again, &j1Again); err != nil || j1Again.Handle != "@builder-a" {
+		t.Fatalf("expected idempotent re-join @builder-a, got %+v err=%v", j1Again, err)
+	}
+
+	// Session 3 joins -> @verifier (size 3)
+	r3, err := s3.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "codex", "model_family": "openai", "preferred_role": "verifier"},
+	})
+	if err != nil {
+		t.Fatalf("session 3 join: %v", err)
+	}
+	var j3 JoinSwarmOutput
+	if err := DecodeToolResult(r3, &j3); err != nil || j3.Handle != "@verifier" || j3.SwarmSize != 3 {
+		t.Fatalf("expected session 3 -> @verifier (size 3), got %+v err=%v", j3, err)
+	}
+
+	// Session 4 joins -> SWARM_FULL
+	r4, err := s4.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "claude_code", "model_family": "anthropic"},
+	})
+	if err == nil && (r4 == nil || !r4.IsError) {
+		t.Fatalf("expected 4th client join to fail with SWARM_FULL, got %+v", r4)
+	}
+
+	// Session 5 calls mesh_board_read WITHOUT joining -> falls back to DefaultHandle (@builder-a)
+	r5, err := s5.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_board_read",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("session 5 board_read: %v", err)
+	}
+	var b5 BoardReadOutput
+	if err := DecodeToolResult(r5, &b5); err != nil || b5.Handle != "@builder-a" {
+		t.Fatalf("expected non-join fallback to DefaultHandle @builder-a, got %+v err=%v", b5, err)
+	}
+}

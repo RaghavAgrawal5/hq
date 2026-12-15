@@ -118,3 +118,69 @@ func TestV2IPCServerCheckLeaseBoardDeltaRecordEditVerifyCommit(t *testing.T) {
 		t.Fatalf("Status IPC failed: %+v err=%v", st, err)
 	}
 }
+
+func TestInferWorktreeRootAndWorktreePathNormalization(t *testing.T) {
+	repoDir := t.TempDir()
+	wtV2 := filepath.Join(repoDir, ".mesh", "worktrees", "builder-a", "T-1")
+	wtLegacy := filepath.Join(repoDir, ".mesh", "worktrees", "T-9")
+	if err := os.MkdirAll(filepath.Join(wtV2, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtLegacy, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Git worktree `.git` regular file pointers
+	if err := os.WriteFile(filepath.Join(wtV2, ".git"), []byte("gitdir: ../../../.git/worktrees/T-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtLegacy, ".git"), []byte("gitdir: ../../.git/worktrees/T-9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotV2 := InferWorktreeRoot(repoDir, filepath.Join(wtV2, "src", "shared.ts"), "")
+	if !strings.EqualFold(filepath.Clean(gotV2), filepath.Clean(wtV2)) {
+		t.Fatalf("expected V2 worktree %s, got %s", wtV2, gotV2)
+	}
+	gotLegacy := InferWorktreeRoot(repoDir, filepath.Join(wtLegacy, "src", "shared.ts"), "")
+	if !strings.EqualFold(filepath.Clean(gotLegacy), filepath.Clean(wtLegacy)) {
+		t.Fatalf("expected legacy worktree %s, got %s", wtLegacy, gotLegacy)
+	}
+	gotCwd := InferWorktreeRoot(repoDir, "src/shared.ts", wtV2)
+	if !strings.EqualFold(filepath.Clean(gotCwd), filepath.Clean(wtV2)) {
+		t.Fatalf("expected cwd-inferred worktree %s, got %s", wtV2, gotCwd)
+	}
+	if gotMain := InferWorktreeRoot(repoDir, filepath.Join(repoDir, "src", "shared.ts"), repoDir); gotMain != "" {
+		t.Fatalf("expected empty worktree for main repo path, got %s", gotMain)
+	}
+
+	// Verify IPC CheckLease normalizes <wtV2>/src/shared.ts -> src/shared.ts even if caller omits Worktree!
+	proj := config.DefaultProjectConfig("meshhq/ipc-wt-test", "main")
+	store, err := lease.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.AcquireBatch(lease.AcquireRequest{
+		Handle:     "@builder-a",
+		Paths:      []string{"src/shared.ts"},
+		Intent:     "edit shared",
+		TTLSeconds: 90,
+	})
+	hash := gitops.RepoHash(repoDir)
+	srv := NewServer(hash, repoDir, proj, store, gitops.NewManager(repoDir))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	cli := NewClient(hash)
+	chk, err := cli.CheckLease(ctx, protocol.IPCCheckLeaseRequest{
+		Handle: "@builder-b",
+		Path:   filepath.Join(wtV2, "src", "shared.ts"),
+	})
+	if err != nil || chk.Allowed || chk.Holder != "@builder-a" {
+		t.Fatalf("expected worktree path CheckLease to block on src/shared.ts held by @builder-a, got %+v err=%v", chk, err)
+	}
+}

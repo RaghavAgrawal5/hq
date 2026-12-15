@@ -19,7 +19,7 @@ func TestRegexSecretRedaction(t *testing.T) {
 		{"openai", "OPENAI_API_KEY=sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "openai_api_key"},
 		{"anthropic", "ANTHROPIC_API_KEY=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "anthropic_api_key"},
 		{"gcp", "key=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe", "gcp_api_key"},
-		{"stripe", "STRIPE=", "stripe_secret_key"},
+		{"stripe", "STRIPE=" + "sk_" + "live_" + "1234567890abcdefghijklmnop", "stripe_secret_key"},
 		{"pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----", "private_key_pem"},
 	}
 

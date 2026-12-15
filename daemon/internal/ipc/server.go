@@ -190,7 +190,11 @@ func (s *Server) handleCheckLease(req protocol.IPCCheckLeaseRequest) protocol.IP
 	targets = append(targets, req.Paths...)
 
 	for _, p := range targets {
-		rel := s.toRepoRelPath(p, req.Worktree)
+		wt := req.Worktree
+		if wt == "" {
+			wt = InferWorktreeRoot(s.RepoRoot, p, "")
+		}
+		rel := s.toRepoRelPath(p, wt)
 		if rel == "" {
 			continue
 		}
@@ -230,12 +234,16 @@ func (s *Server) handleRecordEdit(ctx context.Context, req protocol.IPCRecordEdi
 	expMs := now + int64(ttlSec)*1000
 
 	for _, rawPath := range targets {
-		rel := s.toRepoRelPath(rawPath, req.Worktree)
+		wt := req.Worktree
+		if wt == "" {
+			wt = InferWorktreeRoot(s.RepoRoot, rawPath, "")
+		}
+		rel := s.toRepoRelPath(rawPath, wt)
 		absPath := rawPath
 		if !filepath.IsAbs(absPath) {
 			base := s.RepoRoot
-			if req.Worktree != "" {
-				base = req.Worktree
+			if wt != "" {
+				base = wt
 			}
 			absPath = filepath.Join(base, filepath.FromSlash(rel))
 		}
@@ -256,10 +264,10 @@ func (s *Server) handleRecordEdit(ctx context.Context, req protocol.IPCRecordEdi
 			}
 			_ = s.Store.UpsertSymbolClaims(claims)
 			if s.OnEdit != nil {
-				go s.OnEdit(ctx, handle, rel, req.Worktree, syms)
+				go s.OnEdit(ctx, handle, rel, wt, syms)
 			}
 		} else if s.OnEdit != nil {
-			go s.OnEdit(ctx, handle, rel, req.Worktree, nil)
+			go s.OnEdit(ctx, handle, rel, wt, nil)
 		}
 	}
 
@@ -466,6 +474,108 @@ func (s *Server) toRepoRelPath(p, worktree string) string {
 		}
 	}
 	return config.NormalizeRepoPath(p)
+}
+
+// InferWorktreeRoot resolves the worktree root directory for a file path or cwd when
+// --worktree is omitted. It prefers `.mesh/worktrees/<handle>/<task_id>` (V2) or
+// `.mesh/worktrees/<task_id>` (legacy), and also detects arbitrary Git worktrees via
+// their `.git` regular file pointer.
+func InferWorktreeRoot(repoRoot, targetPath, cwd string) string {
+	candidates := make([]string, 0, 2)
+	if tp := strings.TrimSpace(targetPath); tp != "" {
+		p := tp
+		if !filepath.IsAbs(p) {
+			if cwd != "" {
+				p = filepath.Join(cwd, p)
+			} else if repoRoot != "" {
+				p = filepath.Join(repoRoot, p)
+			}
+		}
+		candidates = append(candidates, p)
+	}
+	if cw := strings.TrimSpace(cwd); cw != "" {
+		candidates = append(candidates, cw)
+	}
+
+	cleanRepo := ""
+	if repoRoot != "" {
+		if abs, err := filepath.Abs(repoRoot); err == nil {
+			cleanRepo = filepath.Clean(abs)
+		} else {
+			cleanRepo = filepath.Clean(repoRoot)
+		}
+	}
+
+	for _, cand := range candidates {
+		absCand, err := filepath.Abs(cand)
+		if err != nil {
+			absCand = filepath.Clean(cand)
+		}
+		if wt := extractMeshWorktreeRoot(absCand); wt != "" {
+			return wt
+		}
+		dir := absCand
+		if info, err := os.Stat(dir); err == nil {
+			if !info.IsDir() {
+				dir = filepath.Dir(dir)
+			}
+		} else {
+			dir = filepath.Dir(dir)
+		}
+		for {
+			if cleanRepo != "" && strings.EqualFold(filepath.Clean(dir), cleanRepo) {
+				break
+			}
+			if gi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && !gi.IsDir() {
+				return dir
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return ""
+}
+
+func extractMeshWorktreeRoot(absPath string) string {
+	sl := filepath.ToSlash(filepath.Clean(absPath))
+	const marker = "/.mesh/worktrees/"
+	idx := strings.Index(strings.ToLower(sl), marker)
+	if idx < 0 {
+		return ""
+	}
+	prefix := sl[:idx]
+	rest := strings.Trim(sl[idx+len(marker):], "/")
+	if rest == "" {
+		return ""
+	}
+	segs := strings.Split(rest, "/")
+
+	if len(segs) >= 2 {
+		cand2 := filepath.FromSlash(prefix + "/.mesh/worktrees/" + segs[0] + "/" + segs[1])
+		if _, err := os.Stat(filepath.Join(cand2, ".git")); err == nil {
+			return cand2
+		}
+	}
+	if len(segs) >= 1 {
+		cand1 := filepath.FromSlash(prefix + "/.mesh/worktrees/" + segs[0])
+		if _, err := os.Stat(filepath.Join(cand1, ".git")); err == nil {
+			return cand1
+		}
+	}
+	if len(segs) >= 2 {
+		h := strings.ToLower(segs[0])
+		cand2 := filepath.FromSlash(prefix + "/.mesh/worktrees/" + segs[0] + "/" + segs[1])
+		if h == "builder-a" || h == "builder-b" || h == "verifier" || strings.HasPrefix(h, "agent-") {
+			return cand2
+		}
+		if fi, err := os.Stat(cand2); err == nil && fi.IsDir() {
+			return cand2
+		}
+	}
+	return filepath.FromSlash(prefix + "/.mesh/worktrees/" + segs[0])
 }
 
 // --- Local IPC Client ---

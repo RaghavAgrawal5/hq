@@ -55,6 +55,7 @@ type Engine struct {
 
 	prCounter atomic.Int64
 	mu        sync.RWMutex
+	wipScanMu sync.Mutex
 	prAuthors map[int]prRecord
 	parkTasks map[string]*ParkTaskStatus
 }
@@ -70,16 +71,18 @@ type prRecord struct {
 // SessionState tracks per-MCP-client swarm handle & worktree state so concurrent agents
 // connecting to the same daemon over Streamable HTTP stay strictly isolated.
 type SessionState struct {
-	mu           sync.RWMutex
-	Handle       string
-	AgentRuntime string
-	ModelFamily  string
-	ModelName    string
-	DeviceID     string
-	Role         string
-	TaskID       string
-	WorktreePath string
-	Branch       string
+	mu             sync.RWMutex
+	Handle         string
+	Joined         bool
+	ExplicitHandle bool
+	AgentRuntime   string
+	ModelFamily    string
+	ModelName      string
+	DeviceID       string
+	Role           string
+	TaskID         string
+	WorktreePath   string
+	Branch         string
 }
 
 func NewEngine(repoRoot string, proj *config.ProjectConfig, store *lease.Store, git *gitops.Manager, syncCli *syncclient.Client, defaultHandle, deviceID string, e2eeKey []byte) *Engine {
@@ -113,15 +116,13 @@ func NewEngine(repoRoot string, proj *config.ProjectConfig, store *lease.Store, 
 // 5 read-only resources, 3 Skills-over-MCP prompts/resources, and 2 read-only UI cards.
 func (e *Engine) NewSessionServer(initialHandle string) *mcp.Server {
 	h := protocol.NormalizeHandle(initialHandle)
-	if h == "" {
-		h = e.DefaultHandle
-	}
 	sess := &SessionState{
-		Handle:       h,
-		AgentRuntime: protocol.RuntimeClaudeCode,
-		ModelFamily:  protocol.ModelAnthropic,
-		DeviceID:     e.DeviceID,
-		Role:         protocol.RoleBuilder,
+		Handle:         h,
+		ExplicitHandle: h != "",
+		AgentRuntime:   protocol.RuntimeClaudeCode,
+		ModelFamily:    protocol.ModelAnthropic,
+		DeviceID:       e.DeviceID,
+		Role:           protocol.RoleBuilder,
 	}
 
 	srv := mcp.NewServer(&mcp.Implementation{
@@ -409,7 +410,10 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		if devID == "" {
 			devID = sess.DeviceID
 		}
-		existingHandle := sess.Handle
+		existingHandle := ""
+		if sess.Joined || sess.ExplicitHandle {
+			existingHandle = sess.Handle
+		}
 		sess.mu.RUnlock()
 
 		presence, err := e.Store.JoinSwarm(in.Runtime, in.ModelFamily, in.ModelName, devID, in.PreferredRole, existingHandle)
@@ -419,6 +423,7 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 
 		sess.mu.Lock()
 		sess.Handle = presence.Handle
+		sess.Joined = true
 		sess.AgentRuntime = presence.AgentRuntime
 		sess.ModelFamily = presence.ModelFamily
 		sess.ModelName = presence.ModelName
@@ -1243,6 +1248,8 @@ func (e *Engine) RunShadowWIPConflictScan(ctx context.Context, handle, taskID, w
 	if e.Git == nil {
 		return nil, nil
 	}
+	e.wipScanMu.Lock()
+	defer e.wipScanMu.Unlock()
 	normHandle := protocol.NormalizeHandle(handle)
 	if taskID == "" {
 		taskID = "wip"
@@ -1539,6 +1546,9 @@ func (e *Engine) sessionHandle(sess *SessionState) string {
 	sess.mu.RLock()
 	h := sess.Handle
 	sess.mu.RUnlock()
+	if h == "" {
+		h = e.DefaultHandle
+	}
 	if h == "" {
 		h = protocol.HandleBuilderA
 	}

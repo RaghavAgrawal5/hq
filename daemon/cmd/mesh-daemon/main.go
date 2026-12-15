@@ -122,11 +122,14 @@ func resolveRepoRoot(flagRepo string) (string, error) {
 	}
 	cur := cwd
 	for {
-		if _, err := os.Stat(filepath.Join(cur, ".mesh", "project.yaml")); err == nil {
-			return cur, nil
-		}
-		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
-			return cur, nil
+		inWorktree := strings.Contains(strings.ToLower(filepath.ToSlash(cur)), "/.mesh/worktrees/")
+		if !inWorktree {
+			if _, err := os.Stat(filepath.Join(cur, ".mesh", "project.yaml")); err == nil {
+				return cur, nil
+			}
+			if gi, err := os.Stat(filepath.Join(cur, ".git")); err == nil && gi.IsDir() {
+				return cur, nil
+			}
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -291,8 +294,10 @@ func runDaemon(args []string) error {
 		if wt == "" {
 			wt = repoRoot
 		}
+		cleanWT, _ := filepath.Abs(wt)
+		cleanRepo, _ := filepath.Abs(repoRoot)
 		taskID := filepath.Base(wt)
-		if !strings.Contains(filepath.ToSlash(wt), ".mesh/worktrees/") {
+		if strings.EqualFold(filepath.Clean(cleanWT), filepath.Clean(cleanRepo)) {
 			taskID = "workspace"
 		}
 		_, _ = engine.RunShadowWIPConflictScan(context.Background(), edHandle, taskID, wt)
@@ -720,6 +725,7 @@ func runInit(args []string) error {
 func runCheckLease(args []string) error {
 	fs := flag.NewFlagSet("check-lease", flag.ContinueOnError)
 	repoFlag := fs.String("repo", "", "Repository root directory")
+	worktreeFlag := fs.String("worktree", "", "Worktree directory (inferred from --path or cwd if omitted)")
 	pathFlag := fs.String("path", "", "File path to check")
 	handleFlag := fs.String("handle", "", "Calling swarm handle (@builder-a|@builder-b|@verifier)")
 	agentIDAlias := fs.String("agent-id", "", "Alias for --handle")
@@ -756,6 +762,11 @@ func runCheckLease(args []string) error {
 	if err != nil {
 		return err
 	}
+	wtDir := strings.TrimSpace(*worktreeFlag)
+	if wtDir == "" {
+		cwd, _ := os.Getwd()
+		wtDir = ipc.InferWorktreeRoot(repoRoot, targetPath, cwd)
+	}
 	proj := loadProjectOrDefault(repoRoot)
 	cli := ipc.NewClient(computeRepoHash(proj, repoRoot))
 
@@ -765,6 +776,7 @@ func runCheckLease(args []string) error {
 		Handle:   handle,
 		Path:     targetPath,
 		ToolName: tName,
+		Worktree: wtDir,
 	})
 	if err != nil {
 		return nil
@@ -787,6 +799,7 @@ func runCheckLease(args []string) error {
 func runRecordEdit(args []string) error {
 	fs := flag.NewFlagSet("record-edit", flag.ContinueOnError)
 	repoFlag := fs.String("repo", "", "Repository root directory")
+	worktreeFlag := fs.String("worktree", "", "Worktree directory (inferred from --path or cwd if omitted)")
 	pathFlag := fs.String("path", "", "Modified file path")
 	handleFlag := fs.String("handle", "", "Calling swarm handle")
 	agentIDAlias := fs.String("agent-id", "", "Alias for --handle")
@@ -816,14 +829,20 @@ func runRecordEdit(args []string) error {
 	if err != nil {
 		return err
 	}
+	wtDir := strings.TrimSpace(*worktreeFlag)
+	if wtDir == "" {
+		cwd, _ := os.Getwd()
+		wtDir = ipc.InferWorktreeRoot(repoRoot, targetPath, cwd)
+	}
 	proj := loadProjectOrDefault(repoRoot)
 	cli := ipc.NewClient(computeRepoHash(proj, repoRoot))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	resp, err := cli.RecordEdit(ctx, protocol.IPCRecordEditRequest{
-		Handle: handle,
-		Path:   targetPath,
+		Handle:   handle,
+		Path:     targetPath,
+		Worktree: wtDir,
 	})
 	if err != nil {
 		return nil
