@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/codex-hooks.schema.json",
+  "title": "MeshHQ OpenAI Codex Lifecycle & Git Hooks (.codex-plugin/hooks.json)",
+  "type": "object",
+  "required": ["hooks", "gitHooks"],
+  "properties": {
+    "description": { "type": "string" },
+    "hooks": {
+      "type": "object",
+      "required": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"],
+      "properties": {
+        "SessionStart": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/eventGroup" }
+        },
+        "PreToolUse": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/matcherGroup" }
+        },
+        "PostToolUse": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/matcherGroup" }
+        },
+        "Stop": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/eventGroup" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "gitHooks": {
+      "type": "object",
+      "required": ["pre-commit"],
+      "properties": {
+        "pre-commit": {
+          "type": "object",
+          "required": ["command"],
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "integer", "minimum": 1, "maximum": 120 },
+            "description": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "commandHandler": {
+      "type": "object",
+      "required": ["type", "command"],
+      "properties": {
+        "type": { "const": "command" },
+        "command": { "type": "string", "minLength": 1 },
+        "timeout": { "type": "integer", "minimum": 1, "maximum": 120 }
+      },
+      "additionalProperties": false
+    },
+    "matcherGroup": {
+      "type": "object",
+      "required": ["matcher", "hooks"],
+      "properties": {
+        "matcher": { "type": "string", "minLength": 1 },
+        "hooks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/commandHandler" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "eventGroup": {
+      "type": "object",
+      "required": ["hooks"],
+      "properties": {
+        "matcher": { "type": "string" },
+        "hooks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/commandHandler" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

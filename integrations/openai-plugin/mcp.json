@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "meshhq": {
+      "type": "http",
+      "url": "http://127.0.0.1:4789/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "none"
+          }
+        }
+      }
+    }
+  }
+}

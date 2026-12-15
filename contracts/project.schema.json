@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/v2/project.schema.json",
+  "title": "MeshHQ V2 Project Manifest (.mesh/project.yaml)",
+  "description": "Repository-level configuration for MeshHQ V2 autonomous 2-3 agent micro-swarms: modules, frozen contract paths, lease/board token policies, and deterministic @monitor DO Alarm rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "repo",
+    "default_branch",
+    "contract_paths",
+    "modules",
+    "swarm_policy",
+    "lease_policy"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 2,
+      "description": "Manifest schema version. Must be 2 for MeshHQ V2."
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "description": "GitHub repository slug in owner/repo format."
+    },
+    "default_branch": {
+      "type": "string",
+      "minLength": 1,
+      "default": "main",
+      "description": "Canonical integration branch (e.g. main)."
+    },
+    "edge_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Optional Cloudflare Worker base URL for SprintRoomDO sync (overridable via MESHHQ_EDGE_URL)."
+    },
+    "contract_paths": {
+      "type": "array",
+      "description": "Glob patterns for shared interfaces/schemas frozen on sprint/{id}/contracts; updates require 2-of-3 autonomous CONTRACT_RFC consensus -> CONTRACT_FROZEN.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "modules": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Logical repository modules used for task scoping, gotcha filtering (mesh://gotchas/{module}), and deterministic verification commands.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "paths", "verify"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "description": "Unique lowercase module identifier (matches mesh://gotchas/{module})."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "verify": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Ordered verification commands executed locally in worktrees before PR handoff.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "swarm_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_agents",
+        "require_cross_model_review",
+        "contract_consensus_votes",
+        "monitor_interval_seconds",
+        "deadlock_break_seconds",
+        "stall_alert_seconds",
+        "max_ci_retries"
+      ],
+      "properties": {
+        "max_agents": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 3,
+          "default": 3,
+          "description": "Hard micro-swarm size cap (2 = @builder-a/@builder-b cross-reviewing; 3 = @builder-a/@builder-b/@verifier)."
+        },
+        "require_cross_model_review": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require PR approval from a distinct model_family when 2+ model families are present in the swarm."
+        },
+        "contract_consensus_votes": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 3,
+          "default": 2,
+          "description": "Minimum distinct swarm handles required to freeze a CONTRACT_RFC into CONTRACT_FROZEN (2-of-3 consensus)."
+        },
+        "monitor_interval_seconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 300,
+          "default": 120,
+          "description": "Deterministic @monitor DO Alarm watchdog cadence while sprint is active (0 alarms when idle)."
+        },
+        "deadlock_break_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 120,
+          "default": 30,
+          "description": "Seconds a 2/3-node circular wait cycle may persist before @monitor deterministically breaks it."
+        },
+        "stall_alert_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 1800,
+          "default": 300,
+          "description": "Seconds of total swarm inactivity/all-parked state before @monitor posts STALL_ALERT to @all."
+        },
+        "max_ci_retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3,
+          "description": "Consecutive CI failures on a PR/task before @monitor posts STALL_ALERT rollback notice."
+        }
+      }
+    },
+    "lease_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ttl_seconds",
+        "heartbeat_seconds",
+        "shadow_wip_interval_seconds",
+        "max_context_capsule_tokens",
+        "max_board_delta_tokens"
+      ],
+      "properties": {
+        "ttl_seconds": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 600,
+          "default": 90,
+          "description": "Default exclusive lease TTL enforced by @monitor DO Alarms."
+        },
+        "heartbeat_seconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 120,
+          "default": 30,
+          "description": "Daemon lease-renewal cadence when active with >=1 lease (0 frames when parked or holding 0 leases)."
+        },
+        "shadow_wip_interval_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300,
+          "default": 45,
+          "description": "Cadence for pushing detached shadow WIP commits to refs/mesh/wip/{handle}/{task_id} for merge-tree radar."
+        },
+        "max_context_capsule_tokens": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 800,
+          "default": 800,
+          "description": "Hard deterministic cap on tokens returned in mesh_claim_task Context Capsule."
+        },
+        "max_board_delta_tokens": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 400,
+          "default": 400,
+          "description": "Hard deterministic cap on tokens returned in mesh_board_read and WAKE_SIGNAL deltas."
+        },
+        "e2ee_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, daemon encrypts gotchas and conflict hunk previews with repo-shared AES-256-GCM before edge sync."
+        }
+      }
+    }
+  }
+}

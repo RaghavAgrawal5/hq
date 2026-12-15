@@ -1,0 +1,1093 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/v2/protocol.schema.json",
+  "title": "MeshHQ V2 Autonomous Micro-Swarm Wire & Local IPC Protocol Schema",
+  "description": "Canonical flat typed WebSocket envelope (25 V2 event types, zero human steering events) and 5 local NDJSON IPC operations for MeshHQ V2 autonomous 2-3 agent micro-swarms, @monitor DO Alarm watchdog, and 100% read-only Meta Astryx observability console.",
+  "type": "object",
+  "$ref": "#/$defs/Envelope",
+  "$defs": {
+    "RepoSlug": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "description": "Canonical GitHub repository slug in owner/repo format."
+    },
+    "TimestampMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix epoch timestamp in milliseconds."
+    },
+    "SwarmHandle": {
+      "type": "string",
+      "enum": ["@builder-a", "@builder-b", "@verifier", "@monitor"],
+      "description": "Deterministic 2-3 agent micro-swarm handle plus deterministic DO Alarm @monitor watchdog."
+    },
+    "MentionTarget": {
+      "type": "string",
+      "enum": ["@builder-a", "@builder-b", "@verifier", "@monitor", "@all"],
+      "description": "Explicit @mention routing target on the single shared chronological message board."
+    },
+    "AgentRuntime": {
+      "type": "string",
+      "enum": ["claude_code", "codex", "chatgpt", "antigravity"]
+    },
+    "ModelFamily": {
+      "type": "string",
+      "enum": ["anthropic", "openai", "google"]
+    },
+    "SwarmRole": {
+      "type": "string",
+      "enum": ["architect", "builder", "verifier"]
+    },
+    "AgentState": {
+      "type": "string",
+      "enum": ["active", "parked_waiting", "reviewing", "offline"]
+    },
+    "BoardMessageKind": {
+      "type": "string",
+      "enum": [
+        "BRIEF",
+        "LEASE_NEGOTIATE",
+        "CONTRACT_RFC",
+        "CONFLICT_ALERT",
+        "GOTCHA",
+        "HANDOFF_PR",
+        "VERIFY_VERDICT",
+        "MERGE_RIPPLE",
+        "STALL_ALERT",
+        "RETRO_SNAPSHOT"
+      ],
+      "description": "Exact 10 canonical public board message kinds. Zero private DMs."
+    },
+    "LeaseLockType": {
+      "type": "string",
+      "enum": ["exclusive", "shared"]
+    },
+    "LeaseState": {
+      "type": "string",
+      "enum": ["UNCLAIMED", "ACTIVE", "RENEWED", "RELEASED", "YIELDED", "EXPIRED_BY_ALARM", "BROKEN_DEADLOCK"]
+    },
+    "TaskStatus": {
+      "type": "string",
+      "enum": ["backlog", "ready", "in_progress", "in_review", "merged", "blocked"]
+    },
+    "Severity": {
+      "type": "string",
+      "enum": ["info", "warn", "critical"]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "INVALID_ENVELOPE",
+        "INVALID_PATH",
+        "UNAUTHORIZED",
+        "FORBIDDEN",
+        "FORBIDDEN_READ_ONLY",
+        "SWARM_HALTED",
+        "LEASE_CONFLICT",
+        "BOARD_LIMIT_EXCEEDED",
+        "TASK_NOT_FOUND",
+        "DAG_CYCLE",
+        "WRITE_SCOPE_OVERLAP",
+        "SWARM_FULL",
+        "RATE_LIMITED",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "EventType": {
+      "type": "string",
+      "enum": [
+        "AGENT_JOIN",
+        "AGENT_PRESENCE",
+        "BOARD_POST",
+        "BOARD_DELTA",
+        "LEASE_REQUEST",
+        "LEASE_GRANTED",
+        "LEASE_DENIED",
+        "LEASE_EXPIRED",
+        "LEASE_RELEASE",
+        "LEASE_YIELD",
+        "SYMBOL_CLAIM",
+        "TASK_CLAIMED",
+        "TASK_UNBLOCKED",
+        "TASK_UPDATED",
+        "PARK_WAIT",
+        "WAKE_SIGNAL",
+        "CONFLICT_REPORT",
+        "CONFLICT_ALERT",
+        "CONTRACT_FROZEN",
+        "PR_STATE_CHANGED",
+        "MERGE_RIPPLE",
+        "STALL_ALERT",
+        "RETRO_SNAPSHOT",
+        "ROOM_SNAPSHOT",
+        "ERROR"
+      ]
+    },
+    "HunkPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "unified_diff"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "unified_diff": { "type": "string", "maxLength": 8192 },
+        "encrypted": { "type": "boolean", "default": false }
+      }
+    },
+    "BoardMessageRefs": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Structured metadata attached to a public board message (sub-outcomes, paths, PR numbers, RFC consensus votes, gotcha scope).",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "LEASE_YIELD",
+            "CONTRACT_FROZEN",
+            "APPROVE",
+            "REQUEST_CHANGES",
+            "DEADLOCK_BROKEN",
+            "STALE_LEASE_EVICTED",
+            "CI_ROLLBACK"
+          ]
+        },
+        "task_id": { "type": "string" },
+        "pr_number": { "type": "integer", "minimum": 1 },
+        "rfc_id": { "type": "string" },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "target_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "merge_sha": { "type": "string" },
+        "contract_base_sha": { "type": "string" },
+        "scope_path": { "type": "string" },
+        "module": { "type": "string" },
+        "severity": { "$ref": "#/$defs/Severity" },
+        "votes_for": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "votes_required": { "type": "integer", "minimum": 1 },
+        "hunk_previews": { "type": "array", "items": { "$ref": "#/$defs/HunkPreview" } }
+      }
+    },
+    "BoardMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "thread_id", "author_handle", "mentions", "kind", "summary", "body", "created_at_ms"],
+      "description": "Single shared chronological message board entry (mirrors SprintRoomDO board_messages). Summary <= 140 chars; body <= 900 chars (and <= 160 words).",
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "sprint_id": { "type": ["string", "null"] },
+        "thread_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "author_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "mentions": { "type": "array", "items": { "$ref": "#/$defs/MentionTarget" } },
+        "kind": { "$ref": "#/$defs/BoardMessageKind" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 900 },
+        "refs": { "$ref": "#/$defs/BoardMessageRefs" },
+        "scrubbed": { "type": "boolean", "default": true },
+        "created_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "AgentPresenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "handle",
+        "agent_runtime",
+        "model_family",
+        "device_id",
+        "role",
+        "state",
+        "last_read_seq",
+        "lines_added",
+        "lines_deleted",
+        "tokens_used",
+        "last_activity_ms"
+      ],
+      "description": "Live swarm member presence (mirrors SprintRoomDO agent_presence).",
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "agent_runtime": { "$ref": "#/$defs/AgentRuntime" },
+        "model_family": { "$ref": "#/$defs/ModelFamily" },
+        "model_name": { "type": "string" },
+        "device_id": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/SwarmRole" },
+        "state": { "$ref": "#/$defs/AgentState" },
+        "active_task_id": { "type": ["string", "null"] },
+        "active_branch": { "type": ["string", "null"] },
+        "last_read_seq": { "type": "integer", "minimum": 0 },
+        "waiting_on": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Tags/handles this parked agent is waiting on (empty when active)."
+        },
+        "lines_added": { "type": "integer", "minimum": 0 },
+        "lines_deleted": { "type": "integer", "minimum": 0 },
+        "tokens_used": { "type": "integer", "minimum": 0 },
+        "active_ms": { "type": "integer", "minimum": 0 },
+        "parked_ms": { "type": "integer", "minimum": 0 },
+        "last_activity_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "LeaseRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lease_id", "path", "handle", "intent", "lock_type", "state", "acquired_at_ms", "expires_at_ms"],
+      "properties": {
+        "lease_id": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "device_id": { "type": "string" },
+        "task_id": { "type": ["string", "null"] },
+        "intent": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "lock_type": { "$ref": "#/$defs/LeaseLockType" },
+        "state": { "$ref": "#/$defs/LeaseState" },
+        "acquired_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "renewed_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "LeaseConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "holder", "intent", "eta_sec"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "holder": { "$ref": "#/$defs/SwarmHandle" },
+        "holder_device_id": { "type": "string" },
+        "holder_model_family": { "$ref": "#/$defs/ModelFamily" },
+        "intent": { "type": "string" },
+        "eta_sec": { "type": "integer", "minimum": 0 },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "lease_id": { "type": "string" }
+      }
+    },
+    "WaitGraphEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["waiter_handle", "holder_handle", "path", "since_ms"],
+      "description": "Directed wait-for edge used by @monitor DO Alarm to break circular lease deadlocks after 30s.",
+      "properties": {
+        "waiter_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "holder_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "path": { "type": "string", "minLength": 1 },
+        "task_id": { "type": ["string", "null"] },
+        "since_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "SymbolDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["func", "method", "struct", "interface", "class", "type", "const", "var", "other"]
+        },
+        "line": { "type": "integer", "minimum": 1 },
+        "exported": { "type": "boolean" }
+      }
+    },
+    "SymbolClaimRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim_id", "file_path", "symbol_name", "symbol_kind", "handle", "expires_at_ms"],
+      "properties": {
+        "claim_id": { "type": "string", "minLength": 1 },
+        "file_path": { "type": "string", "minLength": 1 },
+        "symbol_name": { "type": "string", "minLength": 1 },
+        "symbol_kind": { "type": "string" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_id": { "type": ["string", "null"] },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "TaskRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "sprint_id", "title", "status", "write_scope", "depends_on"],
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "story_points": { "type": "integer", "minimum": 0 },
+        "priority": { "type": "integer", "minimum": 0, "default": 100 },
+        "status": { "$ref": "#/$defs/TaskStatus" },
+        "write_scope": { "type": "array", "items": { "type": "string" } },
+        "read_only_contracts": { "type": "array", "items": { "type": "string" } },
+        "depends_on": { "type": "array", "items": { "type": "string" } },
+        "definition_of_done": { "type": "array", "items": { "type": "string" } },
+        "assignee_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "reviewer_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "branch": { "type": ["string", "null"] },
+        "pr_number": { "type": ["integer", "null"] },
+        "pr_url": { "type": ["string", "null"] },
+        "ci_status": { "type": "string", "enum": ["pending", "success", "failure", "neutral"] },
+        "ci_failure_count": { "type": "integer", "minimum": 0 },
+        "review_verdict": { "type": "string", "enum": ["pending", "approve", "request_changes"] },
+        "claimed_at_ms": { "type": ["integer", "null"] },
+        "updated_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "ConflictMatrixEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pair_key", "source_ref", "target_ref", "status", "conflicting_paths", "checked_at_ms"],
+      "properties": {
+        "pair_key": { "type": "string", "minLength": 1 },
+        "source_ref": { "type": "string", "minLength": 1 },
+        "target_ref": { "type": "string", "minLength": 1 },
+        "source_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "target_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "status": { "type": "string", "enum": ["clean", "conflict"] },
+        "conflicting_paths": { "type": "array", "items": { "type": "string" } },
+        "hunk_previews": { "type": "array", "items": { "$ref": "#/$defs/HunkPreview" } },
+        "checked_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "ContractRFCRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rfc_id", "proposer_handle", "files", "unified_diff", "rationale", "status", "votes_for", "votes_required", "created_at_ms"],
+      "description": "Autonomous swarm contract RFC resolved via 2-of-3 consensus -> CONTRACT_FROZEN.",
+      "properties": {
+        "rfc_id": { "type": "string", "minLength": 1 },
+        "sprint_id": { "type": ["string", "null"] },
+        "proposer_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "unified_diff": { "type": "string" },
+        "rationale": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "frozen", "rejected"] },
+        "votes_for": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "votes_against": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "votes_required": { "type": "integer", "minimum": 1, "default": 2 },
+        "contract_base_sha": { "type": ["string", "null"] },
+        "created_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "updated_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "GotchaRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gotcha_id", "author_handle", "scope_path", "module", "severity", "discovery", "scrubbed", "created_at_ms"],
+      "properties": {
+        "gotcha_id": { "type": "string", "minLength": 1 },
+        "sprint_id": { "type": ["string", "null"] },
+        "author_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "scope_path": { "type": "string", "minLength": 1 },
+        "module": { "type": "string", "minLength": 1 },
+        "severity": { "$ref": "#/$defs/Severity" },
+        "discovery": { "type": "string", "minLength": 1, "maxLength": 900 },
+        "board_seq": { "type": ["integer", "null"] },
+        "scrubbed": { "type": "boolean" },
+        "encrypted": { "type": "boolean", "default": false },
+        "created_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "SprintSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint_id", "name", "status", "contracts_frozen"],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "spec_summary": { "type": "string" },
+        "kickoff_source": { "type": "string", "enum": ["cli_spec", "github_issue", "api"] },
+        "status": { "type": "string", "enum": ["kickoff", "contracts_frozen", "active", "closed"] },
+        "contracts_frozen": { "type": "boolean" },
+        "contract_branch": { "type": ["string", "null"] },
+        "contract_base_sha": { "type": ["string", "null"] },
+        "total_story_points": { "type": "integer", "minimum": 0 },
+        "completed_story_points": { "type": "integer", "minimum": 0 },
+        "started_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "target_end_ms": { "type": ["integer", "null"] },
+        "closed_at_ms": { "type": ["integer", "null"] }
+      }
+    },
+    "AgentJoinPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_runtime", "model_family", "device_id"],
+      "properties": {
+        "agent_runtime": { "$ref": "#/$defs/AgentRuntime" },
+        "model_family": { "$ref": "#/$defs/ModelFamily" },
+        "model_name": { "type": "string" },
+        "device_id": { "type": "string", "minLength": 1 },
+        "preferred_role": { "$ref": "#/$defs/SwarmRole" },
+        "requested_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "held_leases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["lease_id", "path", "intent", "expires_at_ms"],
+            "properties": {
+              "lease_id": { "type": "string" },
+              "path": { "type": "string" },
+              "intent": { "type": "string" },
+              "expires_at_ms": { "$ref": "#/$defs/TimestampMs" }
+            }
+          }
+        },
+        "protocol_version": { "type": "string", "default": "2.0.0" }
+      }
+    },
+    "AgentPresencePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "state"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "agent_runtime": { "$ref": "#/$defs/AgentRuntime" },
+        "model_family": { "$ref": "#/$defs/ModelFamily" },
+        "device_id": { "type": "string" },
+        "role": { "$ref": "#/$defs/SwarmRole" },
+        "state": { "$ref": "#/$defs/AgentState" },
+        "active_task_id": { "type": ["string", "null"] },
+        "active_branch": { "type": ["string", "null"] },
+        "last_read_seq": { "type": "integer", "minimum": 0 },
+        "waiting_on": { "type": "array", "items": { "type": "string" } },
+        "lines_added": { "type": "integer", "minimum": 0 },
+        "lines_deleted": { "type": "integer", "minimum": 0 },
+        "tokens_used": { "type": "integer", "minimum": 0 },
+        "renew_lease_ids": { "type": "array", "items": { "type": "string" } },
+        "active_ms": { "type": "integer", "minimum": 0 },
+        "parked_ms": { "type": "integer", "minimum": 0 },
+        "last_activity_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "BoardPostPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thread_id", "mentions", "kind", "summary", "body"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "sprint_id": { "type": ["string", "null"] },
+        "thread_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "author_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "mentions": { "type": "array", "items": { "$ref": "#/$defs/MentionTarget" } },
+        "kind": { "$ref": "#/$defs/BoardMessageKind" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 900 },
+        "refs": { "$ref": "#/$defs/BoardMessageRefs" },
+        "scrubbed": { "type": "boolean", "default": true },
+        "created_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "BoardDeltaPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since_seq", "head_seq", "messages", "estimated_tokens"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "since_seq": { "type": "integer", "minimum": 0 },
+        "head_seq": { "type": "integer", "minimum": 0 },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/BoardMessage" } },
+        "unread_remaining": { "type": "integer", "minimum": 0 },
+        "estimated_tokens": { "type": "integer", "minimum": 0, "maximum": 400 },
+        "truncated": { "type": "boolean", "default": false }
+      }
+    },
+    "LeaseRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "handle", "paths", "intent"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_id": { "type": ["string", "null"] },
+        "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "symbols": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "intent": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "ttl_seconds": { "type": "integer", "minimum": 15, "maximum": 600, "default": 90 },
+        "lock_type": { "$ref": "#/$defs/LeaseLockType", "default": "exclusive" }
+      }
+    },
+    "LeaseGrantedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "handle", "lease_ids", "leases", "expires_at_ms"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_id": { "type": ["string", "null"] },
+        "lease_ids": { "type": "array", "items": { "type": "string" } },
+        "leases": { "type": "array", "items": { "$ref": "#/$defs/LeaseRecord" } },
+        "symbol_claims": { "type": "array", "items": { "$ref": "#/$defs/SymbolClaimRecord" } },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "LeaseDeniedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "handle", "reason", "conflicts"],
+      "properties": {
+        "request_id": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "reason": {
+          "type": "string",
+          "enum": ["CONTENTION", "INVALID_PATH", "TASK_CONFLICT", "SWARM_HALTED"]
+        },
+        "conflicts": { "type": "array", "items": { "$ref": "#/$defs/LeaseConflict" } },
+        "suggested_task_id": { "type": ["string", "null"] },
+        "negotiation_hint": { "type": "string" }
+      }
+    },
+    "LeaseExpiredPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lease_ids", "paths", "handle", "reason"],
+      "properties": {
+        "lease_ids": { "type": "array", "items": { "type": "string" } },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "reason": {
+          "type": "string",
+          "enum": ["EXPIRED_BY_ALARM", "BROKEN_DEADLOCK", "AGENT_DISCONNECTED"]
+        },
+        "broken_by": { "type": ["string", "null"] }
+      }
+    },
+    "LeaseReleasePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "lease_ids": { "type": "array", "items": { "type": "string" } },
+        "release_all": { "type": "boolean", "default": false },
+        "reason": { "type": "string" }
+      }
+    },
+    "LeaseYieldPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_handle", "to_handle", "paths"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "from_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "to_handle": { "$ref": "#/$defs/SwarmHandle" },
+        "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "task_id": { "type": ["string", "null"] },
+        "intent": { "type": "string", "maxLength": 280 },
+        "new_lease_ids": { "type": "array", "items": { "type": "string" } },
+        "new_expires_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "thread_id": { "type": "string" },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "SymbolClaimPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "file_path", "symbols", "action"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_id": { "type": ["string", "null"] },
+        "file_path": { "type": "string", "minLength": 1 },
+        "symbols": { "type": "array", "items": { "$ref": "#/$defs/SymbolDescriptor" } },
+        "action": { "type": "string", "enum": ["claim", "release"] },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "TaskClaimedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint_id", "task_id", "handle", "branch", "write_scope", "claimed_at_ms"],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "branch": { "type": "string", "minLength": 1 },
+        "worktree_path": { "type": "string" },
+        "write_scope": { "type": "array", "items": { "type": "string" } },
+        "claimed_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "TaskUnblockedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint_id", "task_id", "title", "write_scope", "unblocked_reason"],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "category": { "type": "string" },
+        "story_points": { "type": "integer", "minimum": 0 },
+        "write_scope": { "type": "array", "items": { "type": "string" } },
+        "unblocked_by_task_id": { "type": ["string", "null"] },
+        "unblocked_reason": {
+          "type": "string",
+          "enum": ["DEPS_MERGED", "CONTRACTS_FROZEN", "WRITE_SCOPE_CLEARED", "DEADLOCK_BROKEN"]
+        }
+      }
+    },
+    "TaskUpdatedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint_id", "task_id", "status"],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/TaskStatus" },
+        "previous_status": { "$ref": "#/$defs/TaskStatus" },
+        "assignee_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "reviewer_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "pr_number": { "type": ["integer", "null"] },
+        "pr_url": { "type": ["string", "null"] },
+        "branch": { "type": ["string", "null"] },
+        "ci_failure_count": { "type": "integer", "minimum": 0 },
+        "summary": { "type": "string" }
+      }
+    },
+    "ParkWaitPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "wait_for_tags", "last_read_seq", "timeout_sec"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_token": { "type": "string" },
+        "wait_for_tags": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "last_read_seq": { "type": "integer", "minimum": 0 },
+        "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 3600 }
+      }
+    },
+    "WakeSignalPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "matched_tag", "trigger_seq", "head_seq", "delta", "estimated_tokens", "parked_duration_ms"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "task_token": { "type": "string" },
+        "matched_tag": { "type": "string", "minLength": 1 },
+        "trigger_seq": { "type": "integer", "minimum": 0 },
+        "head_seq": { "type": "integer", "minimum": 0 },
+        "delta": { "type": "array", "items": { "$ref": "#/$defs/BoardMessage" } },
+        "estimated_tokens": { "type": "integer", "minimum": 0, "maximum": 400 },
+        "parked_duration_ms": { "type": "integer", "minimum": 0 },
+        "timed_out": { "type": "boolean", "default": false }
+      }
+    },
+    "ConflictReportPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "source_ref", "target_ref", "status", "conflicting_paths", "checked_at_ms"],
+      "properties": {
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "source_ref": { "type": "string", "minLength": 1 },
+        "target_ref": { "type": "string", "minLength": 1 },
+        "other_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "other_task_id": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["clean", "conflict"] },
+        "conflicting_paths": { "type": "array", "items": { "type": "string" } },
+        "hunk_previews": { "type": "array", "items": { "$ref": "#/$defs/HunkPreview" } },
+        "checked_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "ConflictAlertPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alert_id", "severity", "source_ref", "target_ref", "affected_handles", "conflicting_paths", "detected_at_ms"],
+      "properties": {
+        "alert_id": { "type": "string", "minLength": 1 },
+        "severity": { "type": "string", "enum": ["warn", "critical"] },
+        "source_ref": { "type": "string", "minLength": 1 },
+        "target_ref": { "type": "string", "minLength": 1 },
+        "affected_handles": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" }, "minItems": 1 },
+        "conflicting_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "hunk_previews": { "type": "array", "items": { "$ref": "#/$defs/HunkPreview" } },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "recommended_action": { "type": "string" },
+        "detected_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "ContractFrozenPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint_id", "contract_branch", "contract_base_sha", "files", "approved_by_handles", "frozen_at_ms"],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "rfc_id": { "type": ["string", "null"] },
+        "contract_branch": { "type": "string", "minLength": 1 },
+        "contract_base_sha": { "type": "string", "minLength": 7 },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "approved_by_handles": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "consensus_votes": { "type": "integer", "minimum": 1 },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "frozen_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "PRStateChangedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pr_number", "branch", "state"],
+      "properties": {
+        "task_id": { "type": ["string", "null"] },
+        "sprint_id": { "type": ["string", "null"] },
+        "pr_number": { "type": "integer", "minimum": 1 },
+        "pr_url": { "type": "string" },
+        "title": { "type": "string" },
+        "branch": { "type": "string", "minLength": 1 },
+        "author_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "author_model_family": { "$ref": "#/$defs/ModelFamily" },
+        "reviewer_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "reviewer_model_family": { "oneOf": [{ "$ref": "#/$defs/ModelFamily" }, { "type": "null" }] },
+        "state": {
+          "type": "string",
+          "enum": [
+            "opened",
+            "ci_pending",
+            "ci_green",
+            "ci_failed",
+            "review_requested",
+            "changes_requested",
+            "approved",
+            "merged",
+            "closed"
+          ]
+        },
+        "ci_status": { "type": "string", "enum": ["pending", "success", "failure", "neutral"] },
+        "ci_failure_count": { "type": "integer", "minimum": 0 },
+        "review_verdict": { "type": "string", "enum": ["pending", "approve", "request_changes"] },
+        "merge_sha": { "type": ["string", "null"] }
+      }
+    },
+    "MergeRipplePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default_branch", "head_sha", "changed_files", "unblocked_task_ids", "pushed_at_ms"],
+      "properties": {
+        "default_branch": { "type": "string", "minLength": 1 },
+        "head_sha": { "type": "string", "minLength": 7 },
+        "previous_sha": { "type": ["string", "null"] },
+        "merged_pr_number": { "type": ["integer", "null"] },
+        "merged_task_id": { "type": ["string", "null"] },
+        "author_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "verifier_handle": { "oneOf": [{ "$ref": "#/$defs/SwarmHandle" }, { "type": "null" }] },
+        "changed_files": { "type": "array", "items": { "type": "string" } },
+        "unblocked_task_ids": { "type": "array", "items": { "type": "string" } },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "pushed_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "StallAlertPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alert_id", "detector", "cause", "affected_handles", "action_taken", "detected_at_ms"],
+      "properties": {
+        "alert_id": { "type": "string", "minLength": 1 },
+        "detector": { "const": "@monitor" },
+        "cause": {
+          "type": "string",
+          "enum": [
+            "STALE_LEASE_EVICTED",
+            "CIRCULAR_DEADLOCK_BROKEN",
+            "TOTAL_SWARM_STALL",
+            "CI_RETRY_ROLLBACK"
+          ]
+        },
+        "affected_handles": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "freed_paths": { "type": "array", "items": { "type": "string" } },
+        "blocking_task_ids": { "type": "array", "items": { "type": "string" } },
+        "cycle_handles": { "type": "array", "items": { "$ref": "#/$defs/SwarmHandle" } },
+        "ci_failure_count": { "type": "integer", "minimum": 0 },
+        "action_taken": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "detected_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "RetroSnapshotPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sprint_id",
+        "sprint_name",
+        "status",
+        "total_story_points",
+        "completed_story_points",
+        "tasks_merged",
+        "total_tokens",
+        "closed_at_ms"
+      ],
+      "properties": {
+        "sprint_id": { "type": "string", "minLength": 1 },
+        "sprint_name": { "type": "string", "minLength": 1 },
+        "status": { "const": "closed" },
+        "total_story_points": { "type": "integer", "minimum": 0 },
+        "completed_story_points": { "type": "integer", "minimum": 0 },
+        "tasks_merged": { "type": "integer", "minimum": 0 },
+        "total_tokens": { "type": "integer", "minimum": 0 },
+        "parallelism_ratio_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "conflict_avoidance_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "median_pr_cycle_time_ms": { "type": "integer", "minimum": 0 },
+        "gotchas_compacted": { "type": "integer", "minimum": 0 },
+        "board_seq": { "type": "integer", "minimum": 1 },
+        "closed_at_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "RoomSnapshotPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "swarm_halted",
+        "agent_presence",
+        "board_messages",
+        "head_seq",
+        "leases",
+        "symbol_claims",
+        "active_tasks",
+        "conflict_matrix",
+        "wait_graph",
+        "snapshot_ts_ms"
+      ],
+      "properties": {
+        "repo": { "$ref": "#/$defs/RepoSlug" },
+        "swarm_halted": { "type": "boolean" },
+        "sprint": { "oneOf": [{ "$ref": "#/$defs/SprintSummary" }, { "type": "null" }] },
+        "agent_presence": { "type": "array", "items": { "$ref": "#/$defs/AgentPresenceRecord" } },
+        "board_messages": { "type": "array", "items": { "$ref": "#/$defs/BoardMessage" } },
+        "head_seq": { "type": "integer", "minimum": 0 },
+        "leases": { "type": "array", "items": { "$ref": "#/$defs/LeaseRecord" } },
+        "symbol_claims": { "type": "array", "items": { "$ref": "#/$defs/SymbolClaimRecord" } },
+        "active_tasks": { "type": "array", "items": { "$ref": "#/$defs/TaskRecord" } },
+        "conflict_matrix": { "type": "array", "items": { "$ref": "#/$defs/ConflictMatrixEntry" } },
+        "wait_graph": { "type": "array", "items": { "$ref": "#/$defs/WaitGraphEdge" } },
+        "active_rfcs": { "type": "array", "items": { "$ref": "#/$defs/ContractRFCRecord" } },
+        "snapshot_ts_ms": { "$ref": "#/$defs/TimestampMs" }
+      }
+    },
+    "ErrorPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ErrorCode" },
+        "message": { "type": "string", "minLength": 1 },
+        "request_id": { "type": ["string", "null"] },
+        "details": { "type": "object" }
+      }
+    },
+    "Envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "ts", "repo", "sender_id", "payload"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "$ref": "#/$defs/EventType" },
+        "ts": { "$ref": "#/$defs/TimestampMs" },
+        "repo": { "$ref": "#/$defs/RepoSlug" },
+        "sender_id": { "type": "string", "minLength": 1 },
+        "payload": { "type": "object" }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "AGENT_JOIN" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/AgentJoinPayload" } } } },
+        { "if": { "properties": { "type": { "const": "AGENT_PRESENCE" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/AgentPresencePayload" } } } },
+        { "if": { "properties": { "type": { "const": "BOARD_POST" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/BoardPostPayload" } } } },
+        { "if": { "properties": { "type": { "const": "BOARD_DELTA" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/BoardDeltaPayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_REQUEST" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseRequestPayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_GRANTED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseGrantedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_DENIED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseDeniedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_EXPIRED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseExpiredPayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_RELEASE" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseReleasePayload" } } } },
+        { "if": { "properties": { "type": { "const": "LEASE_YIELD" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/LeaseYieldPayload" } } } },
+        { "if": { "properties": { "type": { "const": "SYMBOL_CLAIM" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/SymbolClaimPayload" } } } },
+        { "if": { "properties": { "type": { "const": "TASK_CLAIMED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/TaskClaimedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "TASK_UNBLOCKED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/TaskUnblockedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "TASK_UPDATED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/TaskUpdatedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "PARK_WAIT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ParkWaitPayload" } } } },
+        { "if": { "properties": { "type": { "const": "WAKE_SIGNAL" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/WakeSignalPayload" } } } },
+        { "if": { "properties": { "type": { "const": "CONFLICT_REPORT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ConflictReportPayload" } } } },
+        { "if": { "properties": { "type": { "const": "CONFLICT_ALERT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ConflictAlertPayload" } } } },
+        { "if": { "properties": { "type": { "const": "CONTRACT_FROZEN" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ContractFrozenPayload" } } } },
+        { "if": { "properties": { "type": { "const": "PR_STATE_CHANGED" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/PRStateChangedPayload" } } } },
+        { "if": { "properties": { "type": { "const": "MERGE_RIPPLE" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/MergeRipplePayload" } } } },
+        { "if": { "properties": { "type": { "const": "STALL_ALERT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/StallAlertPayload" } } } },
+        { "if": { "properties": { "type": { "const": "RETRO_SNAPSHOT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/RetroSnapshotPayload" } } } },
+        { "if": { "properties": { "type": { "const": "ROOM_SNAPSHOT" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/RoomSnapshotPayload" } } } },
+        { "if": { "properties": { "type": { "const": "ERROR" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ErrorPayload" } } } }
+      ]
+    },
+    "IPCRequest": {
+      "description": "Line-delimited JSON (NDJSON) request sent over Unix Domain Socket (/tmp/meshhq-{repo_hash}.sock) or Windows Named Pipe (\\\\.\\pipe\\meshhq-{repo_hash}).",
+      "oneOf": [
+        { "$ref": "#/$defs/IPCCheckLeaseRequest" },
+        { "$ref": "#/$defs/IPCRecordEditRequest" },
+        { "$ref": "#/$defs/IPCVerifyCommitRequest" },
+        { "$ref": "#/$defs/IPCStatusRequest" },
+        { "$ref": "#/$defs/IPCBoardDeltaRequest" }
+      ]
+    },
+    "IPCResponse": {
+      "description": "Line-delimited JSON (NDJSON) response returned by mesh-daemon local IPC server (<5ms target latency).",
+      "oneOf": [
+        { "$ref": "#/$defs/IPCCheckLeaseResponse" },
+        { "$ref": "#/$defs/IPCRecordEditResponse" },
+        { "$ref": "#/$defs/IPCVerifyCommitResponse" },
+        { "$ref": "#/$defs/IPCStatusResponse" },
+        { "$ref": "#/$defs/IPCBoardDeltaResponse" }
+      ]
+    },
+    "IPCCheckLeaseRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "handle", "path"],
+      "properties": {
+        "op": { "const": "check-lease" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "path": { "type": "string", "minLength": 1 },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "tool_name": { "type": "string" },
+        "worktree": { "type": "string" }
+      }
+    },
+    "IPCCheckLeaseResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "allowed"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "allowed": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "holder": { "$ref": "#/$defs/SwarmHandle" },
+        "holder_device_id": { "type": "string" },
+        "intent": { "type": "string" },
+        "lease_id": { "type": "string" },
+        "expires_at_ms": { "$ref": "#/$defs/TimestampMs" },
+        "eta_sec": { "type": "integer", "minimum": 0 },
+        "negotiation_hint": { "type": "string" },
+        "elapsed_ms": { "type": "number", "minimum": 0 },
+        "unread_board_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IPCRecordEditRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "handle", "path"],
+      "properties": {
+        "op": { "const": "record-edit" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "path": { "type": "string", "minLength": 1 },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "worktree": { "type": "string" },
+        "lines_added": { "type": "integer", "minimum": 0 },
+        "lines_deleted": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IPCRecordEditResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "recorded"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "recorded": { "type": "boolean" },
+        "shadow_wip_queued": { "type": "boolean" },
+        "symbols_extracted": { "type": "array", "items": { "type": "string" } },
+        "unread_board_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IPCVerifyCommitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "handle", "staged_files"],
+      "properties": {
+        "op": { "const": "verify-commit" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "worktree": { "type": "string" },
+        "staged_files": { "type": "array", "items": { "type": "string" } },
+        "diff_preview": { "type": "string" }
+      }
+    },
+    "IPCVerifyCommitViolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path", "detail"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["UNLEASED_FILE", "LEASE_HELD_BY_OTHER", "CONTRACT_FILE_UNAPPROVED", "SECRET_DETECTED", "SWARM_HALTED"]
+        },
+        "path": { "type": "string" },
+        "detail": { "type": "string" },
+        "holder": { "$ref": "#/$defs/SwarmHandle" }
+      }
+    },
+    "IPCVerifyCommitResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "allowed", "violations"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "allowed": { "type": "boolean" },
+        "violations": { "type": "array", "items": { "$ref": "#/$defs/IPCVerifyCommitViolation" } }
+      }
+    },
+    "IPCStatusRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": { "const": "status" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" }
+      }
+    },
+    "IPCStatusResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "daemon_version", "repo", "connected", "swarm_halted", "head_seq", "active_leases", "worktrees", "uptime_sec"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "daemon_version": { "type": "string" },
+        "repo": { "type": "string" },
+        "connected": { "type": "boolean" },
+        "swarm_halted": { "type": "boolean" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "role": { "$ref": "#/$defs/SwarmRole" },
+        "state": { "$ref": "#/$defs/AgentState" },
+        "last_read_seq": { "type": "integer", "minimum": 0 },
+        "head_seq": { "type": "integer", "minimum": 0 },
+        "active_leases": { "type": "array", "items": { "$ref": "#/$defs/LeaseRecord" } },
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["handle", "task_id", "path", "branch"],
+            "properties": {
+              "handle": { "$ref": "#/$defs/SwarmHandle" },
+              "task_id": { "type": "string" },
+              "path": { "type": "string" },
+              "branch": { "type": "string" }
+            }
+          }
+        },
+        "uptime_sec": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IPCBoardDeltaRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "handle"],
+      "properties": {
+        "op": { "const": "board-delta" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "since_seq": { "type": "integer", "minimum": 0 },
+        "filter_mentions_only": { "type": "boolean", "default": false }
+      }
+    },
+    "IPCBoardDeltaResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "handle", "since_seq", "head_seq", "messages", "estimated_tokens", "truncated"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "handle": { "$ref": "#/$defs/SwarmHandle" },
+        "since_seq": { "type": "integer", "minimum": 0 },
+        "head_seq": { "type": "integer", "minimum": 0 },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/BoardMessage" } },
+        "estimated_tokens": { "type": "integer", "minimum": 0, "maximum": 400 },
+        "truncated": { "type": "boolean" }
+      }
+    }
+  }
+}

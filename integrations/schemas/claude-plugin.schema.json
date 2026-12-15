@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/claude-plugin.schema.json",
+  "title": "MeshHQ Claude Code & Desktop Plugin Manifest (.claude-plugin/plugin.json)",
+  "type": "object",
+  "required": [
+    "name",
+    "version",
+    "description",
+    "mcpServers",
+    "hooks",
+    "skills"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 10
+    },
+    "author": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "email": { "type": "string" },
+            "url": { "type": "string", "format": "uri" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "homepage": { "type": "string", "pattern": "^https://" },
+    "repository": {
+      "oneOf": [
+        { "type": "string", "pattern": "^https://" },
+        {
+          "type": "object",
+          "required": ["type", "url"],
+          "properties": {
+            "type": { "type": "string" },
+            "url": { "type": "string", "pattern": "^https://" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "license": { "type": "string", "minLength": 1 },
+    "keywords": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "mcpServers": {
+      "type": "string",
+      "pattern": "^\\./"
+    },
+    "hooks": {
+      "type": "string",
+      "pattern": "^\\./"
+    },
+    "skills": {
+      "oneOf": [
+        { "type": "string", "pattern": "^\\./" },
+        {
+          "type": "array",
+          "minItems": 3,
+          "items": { "type": "string", "pattern": "^\\./skills/" },
+          "uniqueItems": true
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "meshhq": {
+      "type": "http",
+      "url": "http://127.0.0.1:4789/mcp"
+    },
+    "meshhq-stdio": {
+      "type": "stdio",
+      "command": "mesh-daemon",
+      "args": [
+        "run",
+        "--stdio",
+        "--no-http"
+      ],
+      "env": {
+        "MESHHQ_RUNTIME": "claude_code",
+        "MESHHQ_MODEL_FAMILY": "anthropic"
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "meshhq",
+  "displayName": "MeshHQ Autonomous Micro-Swarm",
+  "version": "2.0.0",
+  "description": "Zero-conflict autonomous 2-3 agent micro-swarm coordination for Claude Code and Claude Desktop via local mesh-daemon MCP, sub-5ms IPC lease hooks, and canonical swarm skills.",
+  "author": {
+    "name": "MeshHQ",
+    "url": "https://github.com/meshhq/meshhq"
+  },
+  "homepage": "https://github.com/meshhq/meshhq",
+  "repository": "https://github.com/meshhq/meshhq",
+  "license": "MIT",
+  "keywords": [
+    "meshhq",
+    "mcp",
+    "multi-agent",
+    "swarm",
+    "worktree",
+    "leases",
+    "autonomous-sdlc"
+  ],
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "skills": [
+    "./skills/meshhq-swarm-worker",
+    "./skills/meshhq-verifier",
+    "./skills/meshhq-sprint-architect"
+  ]
+}

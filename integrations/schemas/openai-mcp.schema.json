@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/openai-mcp.schema.json",
+  "title": "MeshHQ ChatGPT & OpenAI Codex MCP Mapping (mcp.json)",
+  "type": "object",
+  "required": ["mcpServers"],
+  "properties": {
+    "mcpServers": {
+      "type": "object",
+      "required": ["meshhq"],
+      "properties": {
+        "meshhq": {
+          "type": "object",
+          "required": ["type", "url", "extensions"],
+          "properties": {
+            "type": { "const": "http" },
+            "url": { "const": "http://127.0.0.1:4789/mcp" },
+            "extensions": {
+              "type": "object",
+              "required": ["com.openai"],
+              "properties": {
+                "com.openai": {
+                  "type": "object",
+                  "required": ["auth"],
+                  "properties": {
+                    "auth": {
+                      "type": "object",
+                      "required": ["type"],
+                      "properties": {
+                        "type": { "enum": ["none", "oauth", "mixed"] }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

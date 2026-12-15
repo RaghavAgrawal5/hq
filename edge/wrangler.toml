@@ -1,0 +1,35 @@
+name = "meshhq-edge"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "SPRINT_ROOM", class_name = "SprintRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SprintRoomDO"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "meshhq-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+DASHBOARD_ORIGIN = "http://localhost:5173"
+WORKER_ORIGIN = "http://localhost:8787"
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_OAUTH_BASE = "https://github.com"
+MESHHQ_SWARM_HALT = "false"
+
+# Required secrets in production (set via `wrangler secret put <NAME>`):
+# - SESSION_SECRET
+# - GITHUB_OAUTH_CLIENT_ID
+# - GITHUB_OAUTH_CLIENT_SECRET
+# - GITHUB_APP_ID
+# - GITHUB_APP_PRIVATE_KEY
+# - GITHUB_WEBHOOK_SECRET
+# Optional dev-only local bypass token (.dev.vars only, NEVER set in production):
+# - MESHHQ_DEV_BYPASS_TOKEN

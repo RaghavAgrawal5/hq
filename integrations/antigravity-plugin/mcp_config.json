@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "meshhq": {
+      "url": "http://127.0.0.1:4789/mcp",
+      "tools": {
+        "mesh_board_read": {
+          "eager": true
+        },
+        "mesh_board_post": {
+          "eager": true
+        },
+        "mesh_lease": {
+          "eager": true
+        },
+        "mesh_claim_task": {
+          "eager": true
+        },
+        "mesh_join_swarm": {
+          "eager": false
+        },
+        "mesh_handoff_pr": {
+          "eager": false
+        },
+        "mesh_submit_verdict": {
+          "eager": false
+        },
+        "mesh_park_until": {
+          "eager": false,
+          "background": "always"
+        }
+      }
+    }
+  }
+}

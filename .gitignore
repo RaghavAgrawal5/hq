@@ -1,0 +1,51 @@
+# MeshHQ local runtime & worktrees (NEVER commit local runtime state)
+.mesh/worktrees/
+.mesh/daemon.sock
+.mesh/daemon.pipe
+.mesh/daemon.pid
+.mesh/daemon.log
+.mesh/cache/
+.mesh/keys/
+.mesh/state.db
+.mesh/state.db-*
+.mesh/*.key
+.mesh/*.pem
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/settings.json
+.idea/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+*.local
+wrangler.local.toml
+
+# Node / TypeScript / Cloudflare Workers / Vite
+node_modules/
+dist/
+build/
+.wrangler/
+.vite/
+.turbo/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Go daemon binaries & test artifacts
+daemon/bin/
+daemon/mesh-daemon
+daemon/mesh-daemon.exe
+*.test
+*.out
+*.prof

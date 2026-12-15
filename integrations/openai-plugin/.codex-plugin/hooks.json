@@ -1,0 +1,59 @@
+{
+  "description": "MeshHQ V2 Codex runtime lifecycle hooks and worktree Git pre-commit guard over local mesh-daemon IPC.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon status --handle \"$MESHHQ_HANDLE\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "apply_patch|edit_file|write_file|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon check-lease --path \"$FILE_PATH\" --handle \"$MESHHQ_HANDLE\" --hook-stdin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|edit_file|write_file|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon record-edit --path \"$FILE_PATH\" --handle \"$MESHHQ_HANDLE\" --hook-stdin",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon status --handle \"$MESHHQ_HANDLE\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "gitHooks": {
+    "pre-commit": {
+      "command": "mesh-daemon verify-commit --handle \"$MESHHQ_HANDLE\"",
+      "timeout": 15,
+      "description": "Enforce worktree active leases, write_scope boundaries, read-only contract protection, and secret scrubbing before commit."
+    }
+  }
+}

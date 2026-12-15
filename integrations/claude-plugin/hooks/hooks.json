@@ -1,0 +1,41 @@
+{
+  "description": "MeshHQ V2 local IPC lease enforcement (<5ms PreToolUse), async AST edit tracking (PostToolUse), and board state flush (Stop) for Claude Code.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon check-lease --path \"$FILE_PATH\" --handle \"$MESHHQ_HANDLE\" --hook-stdin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon record-edit --path \"$FILE_PATH\" --handle \"$MESHHQ_HANDLE\" --hook-stdin",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mesh-daemon status --handle \"$MESHHQ_HANDLE\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

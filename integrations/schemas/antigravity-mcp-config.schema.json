@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/antigravity-mcp-config.schema.json",
+  "title": "MeshHQ Google Antigravity MCP Configuration (mcp_config.json)",
+  "type": "object",
+  "required": ["mcpServers"],
+  "properties": {
+    "mcpServers": {
+      "type": "object",
+      "required": ["meshhq"],
+      "properties": {
+        "meshhq": {
+          "type": "object",
+          "required": ["url", "tools"],
+          "properties": {
+            "url": { "const": "http://127.0.0.1:4789/mcp" },
+            "tools": {
+              "type": "object",
+              "required": [
+                "mesh_board_read",
+                "mesh_board_post",
+                "mesh_lease",
+                "mesh_claim_task",
+                "mesh_join_swarm",
+                "mesh_handoff_pr",
+                "mesh_submit_verdict",
+                "mesh_park_until"
+              ],
+              "properties": {
+                "mesh_board_read": { "$ref": "#/$defs/eagerTool" },
+                "mesh_board_post": { "$ref": "#/$defs/eagerTool" },
+                "mesh_lease": { "$ref": "#/$defs/eagerTool" },
+                "mesh_claim_task": { "$ref": "#/$defs/eagerTool" },
+                "mesh_join_swarm": { "$ref": "#/$defs/lazyTool" },
+                "mesh_handoff_pr": { "$ref": "#/$defs/lazyTool" },
+                "mesh_submit_verdict": { "$ref": "#/$defs/lazyTool" },
+                "mesh_park_until": { "$ref": "#/$defs/backgroundParkTool" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "eagerTool": {
+      "type": "object",
+      "required": ["eager"],
+      "properties": {
+        "eager": { "const": true }
+      },
+      "additionalProperties": false
+    },
+    "lazyTool": {
+      "type": "object",
+      "required": ["eager"],
+      "properties": {
+        "eager": { "const": false }
+      },
+      "additionalProperties": false
+    },
+    "backgroundParkTool": {
+      "type": "object",
+      "required": ["eager", "background"],
+      "properties": {
+        "eager": { "const": false },
+        "background": { "const": "always" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

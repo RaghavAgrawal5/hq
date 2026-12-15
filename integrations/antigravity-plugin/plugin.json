@@ -1,0 +1,21 @@
+{
+  "name": "meshhq",
+  "displayName": "MeshHQ Autonomous Swarm",
+  "version": "2.0.0",
+  "description": "Zero-conflict autonomous 2-3 agent micro-swarm coordination for Google Antigravity via local mesh-daemon MCP, eager/background tool routing, always-on swarm rules, and slash-command playbooks.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run /meshhq-swarm-worker to join the active sprint, read unread board deltas, and claim the next disjoint task.",
+    "Run /meshhq-verifier to review open HANDOFF_PR submissions in a clean read-only worktree or park until pinged.",
+    "Run /meshhq-sprint-architect to decompose the queued kickoff spec into a disjoint Task DAG and freeze contracts."
+  ],
+  "author": {
+    "name": "MeshHQ",
+    "url": "https://github.com/meshhq/meshhq"
+  },
+  "homepage": "https://github.com/meshhq/meshhq",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/meshhq/meshhq.git"
+  }
+}

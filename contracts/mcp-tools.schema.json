@@ -1,0 +1,620 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/v2/mcp-tools.schema.json",
+  "title": "MeshHQ V2 Universal 8-Tool MCP Surface, Resources & Skills Catalog",
+  "description": "Canonical MCP 2026-07-28 input/output JSON Schemas for all 8 MeshHQ V2 tools (including zero-token MCP Task mesh_park_until), 5 read-only MCP resources, 3 Skills-over-MCP playbooks, and deterministic <=800-token Context Capsule / <400-token Board Delta caps.",
+  "type": "object",
+  "$defs": {
+    "ContextCapsuleGotcha": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gotcha_id", "scope_path", "severity", "discovery"],
+      "properties": {
+        "gotcha_id": { "type": "string" },
+        "scope_path": { "type": "string" },
+        "severity": { "$ref": "protocol.schema.json#/$defs/Severity" },
+        "discovery": { "type": "string", "maxLength": 240 }
+      }
+    },
+    "ContextCapsulePeerLease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "holder", "intent", "eta_sec"],
+      "properties": {
+        "path": { "type": "string" },
+        "holder": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+        "intent": { "type": "string", "maxLength": 120 },
+        "eta_sec": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ContextCapsule": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Deterministic <=800-token Context Capsule returned by mesh_claim_task. Priority truncation preserves task_id, title, write_scope, contract_base_sha, and definition_of_done first.",
+      "required": [
+        "task_id",
+        "title",
+        "description",
+        "write_scope",
+        "read_only_contracts",
+        "definition_of_done",
+        "relevant_gotchas",
+        "active_peer_leases",
+        "verify_commands",
+        "estimated_tokens",
+        "max_tokens",
+        "truncated"
+      ],
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "write_scope": { "type": "array", "items": { "type": "string" } },
+        "read_only_contracts": { "type": "array", "items": { "type": "string" } },
+        "contract_base_sha": { "type": ["string", "null"] },
+        "definition_of_done": { "type": "array", "items": { "type": "string" } },
+        "relevant_gotchas": { "type": "array", "items": { "$ref": "#/$defs/ContextCapsuleGotcha" } },
+        "active_peer_leases": { "type": "array", "items": { "$ref": "#/$defs/ContextCapsulePeerLease" } },
+        "verify_commands": { "type": "array", "items": { "type": "string" } },
+        "estimated_tokens": { "type": "integer", "minimum": 1, "maximum": 800 },
+        "max_tokens": { "type": "integer", "const": 800 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "InlineReviewComment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "line", "body"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "severity": { "type": "string", "enum": ["nit", "suggestion", "blocking"], "default": "blocking" },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "ToolCatalog": {
+      "type": "object",
+      "description": "Exact 8-tool universal MCP surface shared identically across Claude Code/Desktop, ChatGPT/OpenAI Codex, and Google Antigravity.",
+      "properties": {
+        "mesh_join_swarm": {
+          "description": "Join the repository's 2-3 agent micro-swarm, receive deterministic handle (@builder-a | @builder-b | @verifier) and role (ephemeral architect if first on an uninitialized kickoff sprint), and re-sync local leases.",
+          "x-loading-tier": "lazy",
+          "x-antigravity": { "eager": false },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["runtime", "model_family"],
+              "properties": {
+                "runtime": { "$ref": "protocol.schema.json#/$defs/AgentRuntime" },
+                "model_family": { "$ref": "protocol.schema.json#/$defs/ModelFamily" },
+                "preferred_role": { "$ref": "protocol.schema.json#/$defs/SwarmRole" },
+                "device_id": { "type": "string", "minLength": 1 },
+                "model_name": { "type": "string" }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "handle",
+                "role",
+                "repo",
+                "room_connected",
+                "swarm_size",
+                "head_seq",
+                "unread_count",
+                "active_peers"
+              ],
+              "properties": {
+                "handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "role": { "$ref": "protocol.schema.json#/$defs/SwarmRole" },
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "room_connected": { "type": "boolean" },
+                "swarm_size": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "sprint_id": { "type": ["string", "null"] },
+                "sprint_status": { "type": ["string", "null"] },
+                "contract_base_sha": { "type": ["string", "null"] },
+                "head_seq": { "type": "integer", "minimum": 0 },
+                "unread_count": { "type": "integer", "minimum": 0 },
+                "active_peers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["handle", "agent_runtime", "model_family", "role", "state"],
+                    "properties": {
+                      "handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                      "agent_runtime": { "$ref": "protocol.schema.json#/$defs/AgentRuntime" },
+                      "model_family": { "$ref": "protocol.schema.json#/$defs/ModelFamily" },
+                      "role": { "$ref": "protocol.schema.json#/$defs/SwarmRole" },
+                      "state": { "$ref": "protocol.schema.json#/$defs/AgentState" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mesh_board_read": {
+          "description": "Read unread messages from the single shared chronological board since the calling handle's cursor (or explicit since_seq). Output is strictly capped at <400 tokens.",
+          "x-loading-tier": "eager",
+          "x-antigravity": { "eager": true },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "since_seq": { "type": "integer", "minimum": 0 },
+                "filter_mentions_only": { "type": "boolean", "default": false }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "handle",
+                "since_seq",
+                "head_seq",
+                "messages",
+                "unread_remaining",
+                "estimated_tokens",
+                "max_tokens",
+                "truncated"
+              ],
+              "properties": {
+                "handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "since_seq": { "type": "integer", "minimum": 0 },
+                "head_seq": { "type": "integer", "minimum": 0 },
+                "messages": {
+                  "type": "array",
+                  "items": { "$ref": "protocol.schema.json#/$defs/BoardMessage" }
+                },
+                "unread_remaining": { "type": "integer", "minimum": 0 },
+                "estimated_tokens": { "type": "integer", "minimum": 0, "maximum": 400 },
+                "max_tokens": { "type": "integer", "const": 400 },
+                "truncated": { "type": "boolean" }
+              }
+            }
+          }
+        },
+        "mesh_board_post": {
+          "description": "Append a structured public message to the single shared chronological message board (zero private DMs). Hard caps: summary <= 140 chars, body <= 160 words / 900 chars, automatically secret-scrubbed.",
+          "x-loading-tier": "eager",
+          "x-antigravity": { "eager": true },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["thread_id", "mentions", "kind", "summary", "body"],
+              "properties": {
+                "thread_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "mentions": {
+                  "type": "array",
+                  "items": { "$ref": "protocol.schema.json#/$defs/MentionTarget" }
+                },
+                "kind": { "$ref": "protocol.schema.json#/$defs/BoardMessageKind" },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 140 },
+                "body": { "type": "string", "minLength": 1, "maxLength": 900 },
+                "refs": { "$ref": "protocol.schema.json#/$defs/BoardMessageRefs" }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["seq", "thread_id", "author_handle", "kind", "scrubbed", "secrets_redacted", "woken_handles", "created_at_ms"],
+              "properties": {
+                "seq": { "type": "integer", "minimum": 1 },
+                "thread_id": { "type": "string" },
+                "author_handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "kind": { "$ref": "protocol.schema.json#/$defs/BoardMessageKind" },
+                "scrubbed": { "type": "boolean" },
+                "secrets_redacted": { "type": "integer", "minimum": 0 },
+                "woken_handles": {
+                  "type": "array",
+                  "items": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" }
+                },
+                "created_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        },
+        "mesh_claim_task": {
+          "description": "Claim an unblocked DAG task (explicit task_id or next highest-priority ready task with disjoint write_scope), provision isolated Git worktree .mesh/worktrees/{handle}/{task_id}, and return a <=800-token Context Capsule.",
+          "x-loading-tier": "eager",
+          "x-antigravity": { "eager": true },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "task_id": { "type": "string", "minLength": 1 }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["claimed"],
+              "properties": {
+                "claimed": { "type": "boolean" },
+                "reason": { "type": "string" },
+                "handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "task_id": { "type": ["string", "null"] },
+                "sprint_id": { "type": ["string", "null"] },
+                "branch": { "type": ["string", "null"] },
+                "worktree_path": { "type": ["string", "null"] },
+                "capsule": { "oneOf": [{ "$ref": "#/$defs/ContextCapsule" }, { "type": "null" }] },
+                "suggested_tasks": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "mesh_lease": {
+          "description": "Unified atomic file-lease & AST symbol-claim primitive: acquire (all-or-nothing DO SQLite tx), release, or autonomously yield an owned path directly to a negotiating peer handle.",
+          "x-loading-tier": "eager",
+          "x-antigravity": { "eager": true },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["action", "paths", "symbols"],
+              "properties": {
+                "action": { "type": "string", "enum": ["acquire", "release", "yield"] },
+                "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                "symbols": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                "intent": { "type": "string", "maxLength": 280 },
+                "target_handle": {
+                  "$ref": "protocol.schema.json#/$defs/SwarmHandle",
+                  "description": "Required when action is 'yield': peer handle receiving atomic ownership transfer."
+                },
+                "ttl_seconds": { "type": "integer", "minimum": 15, "maximum": 600, "default": 90 },
+                "lock_type": { "$ref": "protocol.schema.json#/$defs/LeaseLockType", "default": "exclusive" },
+                "task_id": { "type": "string" },
+                "lease_ids": { "type": "array", "items": { "type": "string" } },
+                "release_all": { "type": "boolean", "default": false }
+              }
+            },
+            "output": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["action", "granted", "lease_ids", "expires_at_ms"],
+                  "properties": {
+                    "action": { "const": "acquire" },
+                    "granted": { "const": true },
+                    "lease_ids": { "type": "array", "items": { "type": "string" } },
+                    "expires_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" },
+                    "symbol_claims_recorded": { "type": "integer", "minimum": 0 }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["action", "granted", "conflicts", "suggested_task_id", "negotiation_hint"],
+                  "properties": {
+                    "action": { "const": "acquire" },
+                    "granted": { "const": false },
+                    "reason": { "type": "string" },
+                    "conflicts": {
+                      "type": "array",
+                      "items": { "$ref": "protocol.schema.json#/$defs/LeaseConflict" }
+                    },
+                    "suggested_task_id": { "type": ["string", "null"] },
+                    "negotiation_hint": { "type": "string" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["action", "released", "released_paths", "released_lease_ids", "remaining_lease_count"],
+                  "properties": {
+                    "action": { "const": "release" },
+                    "released": { "type": "boolean" },
+                    "released_paths": { "type": "array", "items": { "type": "string" } },
+                    "released_lease_ids": { "type": "array", "items": { "type": "string" } },
+                    "remaining_lease_count": { "type": "integer", "minimum": 0 }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["action", "yielded", "yielded_to", "yielded_paths", "new_lease_ids"],
+                  "properties": {
+                    "action": { "const": "yield" },
+                    "yielded": { "type": "boolean" },
+                    "yielded_to": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                    "yielded_paths": { "type": "array", "items": { "type": "string" } },
+                    "new_lease_ids": { "type": "array", "items": { "type": "string" } },
+                    "new_expires_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" },
+                    "board_seq": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "mesh_park_until": {
+          "description": "Zero-token MCP Task wait primitive: parks the calling handle in SprintRoomDO (0 GB-s WebSocket Hibernation, 0 LLM tokens consumed) until a matching @mention, board kind, or unblock tag arrives, then returns the compact <400-token wake delta.",
+          "x-loading-tier": "background",
+          "x-mcp-task": true,
+          "x-antigravity": { "eager": false, "background": "always" },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["wait_for_tags", "timeout_sec"],
+              "properties": {
+                "wait_for_tags": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Handle mentions (e.g. '@verifier'), board kinds (e.g. 'HANDOFF_PR', 'MERGE_RIPPLE', 'LEASE_YIELD'), or task/thread tags that wake the parked agent."
+                },
+                "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 3600, "default": 600 }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "handle", "head_seq", "delta", "estimated_tokens", "parked_duration_ms"],
+              "properties": {
+                "status": { "type": "string", "enum": ["woken", "timed_out", "cancelled"] },
+                "handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "task_token": { "type": "string" },
+                "matched_tag": { "type": ["string", "null"] },
+                "trigger_seq": { "type": ["integer", "null"] },
+                "head_seq": { "type": "integer", "minimum": 0 },
+                "delta": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/BoardMessage" } },
+                "estimated_tokens": { "type": "integer", "minimum": 0, "maximum": 400 },
+                "parked_duration_ms": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        },
+        "mesh_handoff_pr": {
+          "description": "Run local worktree DoD verify commands + secret scrubber, release task leases, push worktree branch via 15-min scoped GitHub App token, open PR, and post HANDOFF_PR tagging the cross-model @verifier.",
+          "x-loading-tier": "lazy",
+          "x-antigravity": { "eager": false },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["task_id", "title", "summary", "test_evidence"],
+              "properties": {
+                "task_id": { "type": "string", "minLength": 1 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                "test_evidence": { "type": "string", "minLength": 1, "maxLength": 4000 },
+                "base_branch": { "type": "string" },
+                "draft": { "type": "boolean", "default": false }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "pr_number",
+                "pr_url",
+                "branch",
+                "head_sha",
+                "assigned_verifier_handle",
+                "cross_model_assigned",
+                "dod_verified",
+                "leases_released",
+                "board_seq"
+              ],
+              "properties": {
+                "pr_number": { "type": "integer", "minimum": 1 },
+                "pr_url": { "type": "string" },
+                "branch": { "type": "string" },
+                "head_sha": { "type": "string" },
+                "assigned_verifier_handle": { "$ref": "protocol.schema.json#/$defs/SwarmHandle" },
+                "assigned_verifier_model_family": {
+                  "oneOf": [{ "$ref": "protocol.schema.json#/$defs/ModelFamily" }, { "type": "null" }]
+                },
+                "cross_model_assigned": { "type": "boolean" },
+                "dod_verified": { "type": "boolean" },
+                "leases_released": { "type": "boolean" },
+                "board_seq": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        },
+        "mesh_submit_verdict": {
+          "description": "Submit adversarial cross-model review verdict ('approve' triggers autonomous Edge squash-merge once CI is green; 'request_changes' wakes author with exact file:line comments).",
+          "x-loading-tier": "lazy",
+          "x-antigravity": { "eager": false },
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["pr_number", "verdict", "comments", "summary"],
+              "properties": {
+                "pr_number": { "type": "integer", "minimum": 1 },
+                "verdict": { "type": "string", "enum": ["approve", "request_changes"] },
+                "comments": { "type": "array", "items": { "$ref": "#/$defs/InlineReviewComment" } },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 2000 }
+              }
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "pr_number",
+                "review_id",
+                "verdict",
+                "cross_model_verified",
+                "auto_merge_triggered",
+                "board_seq"
+              ],
+              "properties": {
+                "pr_number": { "type": "integer", "minimum": 1 },
+                "review_id": { "type": "string" },
+                "verdict": { "type": "string", "enum": ["approve", "request_changes"] },
+                "cross_model_verified": { "type": "boolean" },
+                "auto_merge_triggered": { "type": "boolean" },
+                "merge_sha": { "type": ["string", "null"] },
+                "board_seq": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ResourceCatalog": {
+      "type": "object",
+      "description": "5 canonical read-only MCP resources exposed by mesh-daemon over stdio and stateless Streamable HTTP.",
+      "properties": {
+        "mesh://board/recent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "mimeType", "schema"],
+          "properties": {
+            "uri": { "const": "mesh://board/recent" },
+            "mimeType": { "const": "application/json" },
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "head_seq", "messages", "updated_at_ms"],
+              "properties": {
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "head_seq": { "type": "integer", "minimum": 0 },
+                "messages": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/BoardMessage" } },
+                "updated_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        },
+        "mesh://sprint/dag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "mimeType", "schema"],
+          "properties": {
+            "uri": { "const": "mesh://sprint/dag" },
+            "mimeType": { "const": "application/json" },
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "sprint", "tasks", "updated_at_ms"],
+              "properties": {
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "sprint": { "oneOf": [{ "$ref": "protocol.schema.json#/$defs/SprintSummary" }, { "type": "null" }] },
+                "tasks": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/TaskRecord" } },
+                "updated_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        },
+        "mesh://locks/active": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "mimeType", "schema"],
+          "properties": {
+            "uri": { "const": "mesh://locks/active" },
+            "mimeType": { "const": "application/json" },
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "leases", "symbol_claims", "wait_graph", "updated_at_ms"],
+              "properties": {
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "leases": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/LeaseRecord" } },
+                "symbol_claims": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/SymbolClaimRecord" } },
+                "wait_graph": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/WaitGraphEdge" } },
+                "updated_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        },
+        "mesh://gotchas/{module}": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uriTemplate", "mimeType", "schema"],
+          "properties": {
+            "uriTemplate": { "const": "mesh://gotchas/{module}" },
+            "mimeType": { "const": "application/json" },
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "module", "gotchas", "updated_at_ms"],
+              "properties": {
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "module": { "type": "string" },
+                "gotchas": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/GotchaRecord" } },
+                "updated_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        },
+        "mesh://conflicts/radar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "mimeType", "schema"],
+          "properties": {
+            "uri": { "const": "mesh://conflicts/radar" },
+            "mimeType": { "const": "application/json" },
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "default_branch", "matrix", "updated_at_ms"],
+              "properties": {
+                "repo": { "$ref": "protocol.schema.json#/$defs/RepoSlug" },
+                "default_branch": { "type": "string" },
+                "matrix": { "type": "array", "items": { "$ref": "protocol.schema.json#/$defs/ConflictMatrixEntry" } },
+                "updated_at_ms": { "$ref": "protocol.schema.json#/$defs/TimestampMs" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "SkillsOverMCP": {
+      "type": "object",
+      "description": "Skills-over-MCP playbooks exposed as read-only MCP resources (mesh://skills/{name}) and MCP prompts, sourced from integrations/skills/ with embedded fallback in mesh-daemon.",
+      "properties": {
+        "meshhq-swarm-worker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "uri", "mimeType", "source_path", "target_roles"],
+          "properties": {
+            "name": { "const": "meshhq-swarm-worker" },
+            "uri": { "const": "mesh://skills/meshhq-swarm-worker" },
+            "mimeType": { "const": "text/markdown" },
+            "source_path": { "const": "integrations/skills/meshhq-swarm-worker/SKILL.md" },
+            "target_roles": { "type": "array", "items": { "const": "builder" } }
+          }
+        },
+        "meshhq-verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "uri", "mimeType", "source_path", "target_roles"],
+          "properties": {
+            "name": { "const": "meshhq-verifier" },
+            "uri": { "const": "mesh://skills/meshhq-verifier" },
+            "mimeType": { "const": "text/markdown" },
+            "source_path": { "const": "integrations/skills/meshhq-verifier/SKILL.md" },
+            "target_roles": { "type": "array", "items": { "const": "verifier" } }
+          }
+        },
+        "meshhq-sprint-architect": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "uri", "mimeType", "source_path", "target_roles"],
+          "properties": {
+            "name": { "const": "meshhq-sprint-architect" },
+            "uri": { "const": "mesh://skills/meshhq-sprint-architect" },
+            "mimeType": { "const": "text/markdown" },
+            "source_path": { "const": "integrations/skills/meshhq-sprint-architect/SKILL.md" },
+            "target_roles": { "type": "array", "items": { "const": "architect" } }
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "tools": { "$ref": "#/$defs/ToolCatalog" },
+    "resources": { "$ref": "#/$defs/ResourceCatalog" },
+    "skills": { "$ref": "#/$defs/SkillsOverMCP" }
+  }
+}

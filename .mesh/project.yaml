@@ -1,0 +1,69 @@
+# MeshHQ V2 Repository Configuration (.mesh/project.yaml)
+# Validated against contracts/project.schema.json (Draft 2020-12)
+version: 2
+repo: meshhq/meshhq
+default_branch: main
+edge_url: http://127.0.0.1:8787
+
+contract_paths:
+  - "contracts/**"
+  - "edge/src/types.ts"
+  - "dashboard/src/types/protocol.ts"
+
+modules:
+  - name: contracts
+    description: Frozen V2 JSON Schemas, wire protocol specs, and read-only API contracts
+    paths:
+      - "contracts/**"
+      - ".mesh/project.yaml"
+    verify:
+      - "node -e \"for (const f of ['contracts/protocol.schema.json','contracts/mcp-tools.schema.json','contracts/project.schema.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('V2 contracts valid')\""
+
+  - name: daemon
+    description: Zero-CGO Go local 8-tool MCP server, MCP Tasks zero-token park, Skills over MCP, IPC, worktrees, and WSS sync
+    paths:
+      - "daemon/**"
+    verify:
+      - "go test ./..."
+      - "go build ./cmd/mesh-daemon"
+
+  - name: edge
+    description: Cloudflare Workers Free Hono API, SQLite SprintRoomDO, @monitor DO Alarm watchdog, D1 telemetry, and autonomous GitHub App SDLC
+    paths:
+      - "edge/**"
+    verify:
+      - "npm run typecheck"
+      - "npm test"
+
+  - name: integrations
+    description: Native plugin bundles and single-source SKILL.md playbooks for Claude Code/Desktop, ChatGPT/OpenAI Codex, and Google Antigravity
+    paths:
+      - "integrations/**"
+    verify:
+      - "node integrations/validate.mjs"
+
+  - name: dashboard
+    description: 100% read-only Meta Astryx (React 19 + StyleX) Scrum & Telemetry Observability Console on Cloudflare Pages
+    paths:
+      - "dashboard/**"
+    verify:
+      - "npm run typecheck"
+      - "npm run build"
+      - "npm test"
+
+swarm_policy:
+  max_agents: 3
+  require_cross_model_review: true
+  contract_consensus_votes: 2
+  monitor_interval_seconds: 120
+  deadlock_break_seconds: 30
+  stall_alert_seconds: 300
+  max_ci_retries: 3
+
+lease_policy:
+  ttl_seconds: 90
+  heartbeat_seconds: 30
+  shadow_wip_interval_seconds: 45
+  max_context_capsule_tokens: 800
+  max_board_delta_tokens: 400
+  e2ee_enabled: false

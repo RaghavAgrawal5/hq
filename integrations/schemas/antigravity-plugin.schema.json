@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/antigravity-plugin.schema.json",
+  "title": "MeshHQ Google Antigravity Plugin Manifest (plugin.json)",
+  "description": "Strict schema enforcing only the official Google Antigravity top-level plugin.json fields validatable by agy plugin validate --strict.",
+  "type": "object",
+  "required": ["name", "description"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 10
+    },
+    "logo": {
+      "type": "string",
+      "pattern": "^(?!/)(?!https?://).+\\.(svg|png|jpg|jpeg|webp)$"
+    },
+    "suggestedPrompts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "author": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "url": { "type": "string", "pattern": "^https://" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "homepage": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "repository": {
+      "oneOf": [
+        { "type": "string", "pattern": "^https://" },
+        {
+          "type": "object",
+          "required": ["type", "url"],
+          "properties": {
+            "type": { "type": "string", "minLength": 1 },
+            "url": { "type": "string", "pattern": "^https://" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "disabled": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

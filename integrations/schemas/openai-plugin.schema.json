@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meshhq.dev/schemas/integrations/openai-plugin.schema.json",
+  "title": "MeshHQ ChatGPT & OpenAI Codex Plugin Manifest (plugin.json)",
+  "type": "object",
+  "required": [
+    "name",
+    "version",
+    "description",
+    "skills",
+    "mcpServers",
+    "extensions"
+  ],
+  "properties": {
+    "$schema": { "type": "string", "pattern": "^https://" },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?$"
+    },
+    "description": { "type": "string", "minLength": 10 },
+    "author": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "pattern": "^https://" }
+      },
+      "additionalProperties": false
+    },
+    "homepage": { "type": "string", "pattern": "^https://" },
+    "repository": { "type": "string", "pattern": "^https://" },
+    "license": { "type": "string", "minLength": 1 },
+    "skills": { "type": "string", "pattern": "^\\./" },
+    "mcpServers": { "type": "string", "pattern": "^\\./" },
+    "extensions": {
+      "type": "object",
+      "required": ["com.openai"],
+      "properties": {
+        "com.openai": {
+          "type": "object",
+          "required": [
+            "requires_local_executor",
+            "mcp",
+            "hooks",
+            "worktreeAgentsTemplate",
+            "skillBindings"
+          ],
+          "properties": {
+            "requires_local_executor": { "type": "boolean" },
+            "ui": {
+              "type": "object",
+              "properties": {
+                "displayName": { "type": "string", "minLength": 1 },
+                "category": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            },
+            "mcp": {
+              "type": "object",
+              "required": ["server", "transport", "url", "auth"],
+              "properties": {
+                "server": { "type": "string", "minLength": 1 },
+                "transport": { "const": "streamable-http" },
+                "url": { "const": "http://127.0.0.1:4789/mcp" },
+                "auth": {
+                  "type": "object",
+                  "required": ["type"],
+                  "properties": {
+                    "type": { "enum": ["none", "oauth", "mixed"] }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "hooks": { "type": "string", "pattern": "^\\./" },
+            "worktreeAgentsTemplate": { "type": "string", "pattern": "^\\./" },
+            "skillBindings": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "required": ["invoke", "name", "path", "role"],
+                "properties": {
+                  "invoke": { "type": "string", "pattern": "^\\$meshhq-" },
+                  "name": { "type": "string", "pattern": "^meshhq-" },
+                  "path": { "type": "string", "pattern": "^\\./skills/.*/SKILL\\.md$" },
+                  "role": { "enum": ["builder", "verifier", "architect"] }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

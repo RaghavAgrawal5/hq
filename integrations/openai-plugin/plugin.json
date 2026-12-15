@@ -1,0 +1,54 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "meshhq",
+  "version": "2.0.0",
+  "description": "Autonomous 2-3 agent micro-swarm coordination for ChatGPT and OpenAI Codex via local mesh-daemon Streamable HTTP MCP, Codex lifecycle hooks, worktree AGENTS.md templates, and canonical swarm skills.",
+  "author": {
+    "name": "MeshHQ",
+    "url": "https://github.com/meshhq/meshhq"
+  },
+  "homepage": "https://github.com/meshhq/meshhq",
+  "repository": "https://github.com/meshhq/meshhq",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./mcp.json",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "ui": {
+        "displayName": "MeshHQ Autonomous Micro-Swarm",
+        "category": "developer-tools"
+      },
+      "mcp": {
+        "server": "meshhq",
+        "transport": "streamable-http",
+        "url": "http://127.0.0.1:4789/mcp",
+        "auth": {
+          "type": "none"
+        }
+      },
+      "hooks": "./.codex-plugin/hooks.json",
+      "worktreeAgentsTemplate": "./AGENTS.template.md",
+      "skillBindings": [
+        {
+          "invoke": "$meshhq-swarm-worker",
+          "name": "meshhq-swarm-worker",
+          "path": "./skills/meshhq-swarm-worker/SKILL.md",
+          "role": "builder"
+        },
+        {
+          "invoke": "$meshhq-verifier",
+          "name": "meshhq-verifier",
+          "path": "./skills/meshhq-verifier/SKILL.md",
+          "role": "verifier"
+        },
+        {
+          "invoke": "$meshhq-sprint-architect",
+          "name": "meshhq-sprint-architect",
+          "path": "./skills/meshhq-sprint-architect/SKILL.md",
+          "role": "architect"
+        }
+      ]
+    }
+  }
+}
