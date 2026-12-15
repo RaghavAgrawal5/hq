@@ -667,4 +667,156 @@ describe("V2 Gate 1: Autonomous Micro-Swarm, Shared Board, Parked Waits, Deadloc
     wsV.close();
     wsObs.close();
   });
+
+  it("enforces SWARM_FULL on 4th live agent, atomic batch contention, 2-node circular deadlock breaking, and CONFLICT_REPORT -> CONFLICT_ALERT", async () => {
+    const repo = "meshhq/v2-edge-cases";
+    const obsCookie = await mintObserverSessionCookie("obs-ec");
+
+    const creds = await Promise.all([
+      pairDeviceAndMintJwt({ repo, deviceId: "EC-1", handle: "@builder-a", agentRuntime: "claude_code", observerCookie: obsCookie }),
+      pairDeviceAndMintJwt({ repo, deviceId: "EC-2", handle: "@builder-b", agentRuntime: "antigravity", observerCookie: obsCookie }),
+      pairDeviceAndMintJwt({ repo, deviceId: "EC-3", handle: "@verifier", agentRuntime: "codex", observerCookie: obsCookie }),
+      pairDeviceAndMintJwt({ repo, deviceId: "EC-4", handle: "@builder-a", agentRuntime: "chatgpt", observerCookie: obsCookie }),
+    ]);
+
+    const wsObs = await connectObserverWs(repo, obsCookie);
+    const [ws1, ws2, ws3, ws4] = await Promise.all(
+      creds.map((c) => connectAgentWs(repo, c.jwt))
+    );
+
+    await joinSwarmAgent({ ws: ws1!, repo, deviceId: "EC-1", runtime: "claude_code", modelFamily: "anthropic" });
+    await joinSwarmAgent({ ws: ws2!, repo, deviceId: "EC-2", runtime: "antigravity", modelFamily: "google" });
+    await joinSwarmAgent({ ws: ws3!, repo, deviceId: "EC-3", runtime: "codex", modelFamily: "openai", preferredRole: "verifier" });
+
+    // 4th distinct agent MUST be rejected with SWARM_FULL
+    const fullErrP = ws4!.waitFor((m) => m.type === "ERROR");
+    ws4!.send(
+      makeEnvelope("AGENT_JOIN", repo, "EC-4", {
+        agent_runtime: "chatgpt",
+        model_family: "openai",
+        device_id: "EC-4",
+        protocol_version: "2.0.0",
+      })
+    );
+    const fullErr = await fullErrP;
+    expect(fullErr.type).toBe("ERROR");
+    if (fullErr.type === "ERROR") {
+      expect(fullErr.payload.code).toBe("SWARM_FULL");
+    }
+
+    // Simultaneous 3-way LEASE_REQUEST on exact same path -> EXACTLY 1 granted, 2 denied
+    const racePromises = [
+      { ws: ws1!, handle: "@builder-a" as const, reqId: "race-1" },
+      { ws: ws2!, handle: "@builder-b" as const, reqId: "race-2" },
+      { ws: ws3!, handle: "@verifier" as const, reqId: "race-3" },
+    ].map(({ ws, handle, reqId }) => {
+      const p = ws.waitFor(
+        (m) =>
+          (m.type === "LEASE_GRANTED" && m.payload.request_id === reqId) ||
+          (m.type === "LEASE_DENIED" && m.payload.request_id === reqId)
+      );
+      ws.send(
+        makeEnvelope("LEASE_REQUEST", repo, handle, {
+          request_id: reqId,
+          handle,
+          paths: ["shared/contested.ts"],
+          intent: `Race by ${handle}`,
+          ttl_seconds: 90,
+          lock_type: "exclusive",
+        })
+      );
+      return p;
+    });
+    const raceResults = await Promise.all(racePromises);
+    expect(raceResults.filter((r) => r.type === "LEASE_GRANTED")).toHaveLength(1);
+    expect(raceResults.filter((r) => r.type === "LEASE_DENIED")).toHaveLength(2);
+
+    // Atomic batch all-or-nothing: requesting [free.ts, shared/contested.ts] by a loser acquires NEITHER
+    const winner = raceResults.find((r) => r.type === "LEASE_GRANTED")!;
+    const winnerHandle = winner.type === "LEASE_GRANTED" ? winner.payload.handle : "@builder-a";
+    const loserWs = winnerHandle === "@builder-a" ? ws2! : ws1!;
+    const loserHandle = winnerHandle === "@builder-a" ? "@builder-b" : "@builder-a";
+
+    const batchDenyP = loserWs.waitFor(
+      (m) => m.type === "LEASE_DENIED" && m.payload.request_id === "batch-fail"
+    );
+    loserWs.send(
+      makeEnvelope("LEASE_REQUEST", repo, loserHandle, {
+        request_id: "batch-fail",
+        handle: loserHandle,
+        paths: ["shared/free.ts", "shared/contested.ts"],
+        intent: "Atomic batch test",
+        ttl_seconds: 90,
+        lock_type: "exclusive",
+      })
+    );
+    await batchDenyP;
+
+    // Now loser acquires shared/free.ts cleanly and winner waits on shared/free.ts -> 2-node deadlock!
+    const freeGrantP = loserWs.waitFor(
+      (m) => m.type === "LEASE_GRANTED" && m.payload.request_id === "free-ok"
+    );
+    loserWs.send(
+      makeEnvelope("LEASE_REQUEST", repo, loserHandle, {
+        request_id: "free-ok",
+        handle: loserHandle,
+        paths: ["shared/free.ts"],
+        intent: "Hold free.ts",
+        ttl_seconds: 90,
+        lock_type: "exclusive",
+      })
+    );
+    await freeGrantP;
+
+    const winnerWs = winnerHandle === "@builder-a" ? ws1! : winnerHandle === "@builder-b" ? ws2! : ws3!;
+    const wDenyP = winnerWs.waitFor(
+      (m) => m.type === "LEASE_DENIED" && m.payload.request_id === "wait-2node"
+    );
+    winnerWs.send(
+      makeEnvelope("LEASE_REQUEST", repo, winnerHandle, {
+        request_id: "wait-2node",
+        handle: winnerHandle,
+        paths: ["shared/free.ts"],
+        intent: "Need free.ts",
+        ttl_seconds: 90,
+        lock_type: "exclusive",
+      })
+    );
+    await wDenyP;
+
+    const stub = env.SPRINT_ROOM.get(env.SPRINT_ROOM.idFromName(repo));
+    const twoNodeAlertP = wsObs.waitFor(
+      (m) => m.type === "STALL_ALERT" && m.payload.cause === "CIRCULAR_DEADLOCK_BROKEN"
+    );
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const twoNodeAlert = await twoNodeAlertP;
+    if (twoNodeAlert.type === "STALL_ALERT") {
+      expect(twoNodeAlert.payload.cycle_handles?.length).toBe(3);
+    }
+
+    // CONFLICT_REPORT -> CONFLICT_ALERT + conflict_matrix update
+    const conflictAlertP = wsObs.waitFor((m) => m.type === "CONFLICT_ALERT");
+    ws1!.send(
+      makeEnvelope("CONFLICT_REPORT", repo, "@builder-a", {
+        handle: "@builder-a",
+        other_handle: "@builder-b",
+        source_ref: "refs/mesh/wip/@builder-a/T-1",
+        target_ref: "refs/mesh/wip/@builder-b/T-2",
+        status: "conflict",
+        conflicting_paths: ["edge/src/types.ts"],
+        hunk_previews: [
+          { path: "edge/src/types.ts", unified_diff: "@@ -1 +1 @@\n-a\n+b", encrypted: false },
+        ],
+        checked_at_ms: Date.now(),
+      })
+    );
+    const conflictAlert = await conflictAlertP;
+    expect(conflictAlert.type).toBe("CONFLICT_ALERT");
+
+    ws1!.close();
+    ws2!.close();
+    ws3!.close();
+    ws4!.close();
+    wsObs.close();
+  });
 });
