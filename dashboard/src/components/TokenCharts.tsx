@@ -916,6 +916,14 @@ export const LeaseTreemapSvg: React.FC<{
         const rw = Math.max(10, rect.w - pad * 2);
         const rh = Math.max(10, rect.h - pad * 2);
 
+        const clipId = `treemap-clip-${lease.lease_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const maxBottomChars = Math.max(8, Math.floor((rw - 16) / 6.2));
+        const bottomRaw = `${lease.handle} · ${ttlLabel}${symbolCount > 0 ? ` · ${symbolCount}s` : ''}`;
+        const bottomText =
+          bottomRaw.length > maxBottomChars
+            ? `${bottomRaw.slice(0, maxBottomChars - 1)}…`
+            : bottomRaw;
+
         return (
           <g
             key={rect.id}
@@ -933,6 +941,11 @@ export const LeaseTreemapSvg: React.FC<{
               }
             }}
           >
+            <defs>
+              <clipPath id={clipId}>
+                <rect x={rect.x + pad + 2} y={rect.y + pad + 2} width={Math.max(4, rw - 4)} height={Math.max(4, rh - 4)} rx={3} />
+              </clipPath>
+            </defs>
             <rect
               x={rect.x + pad}
               y={rect.y + pad}
@@ -946,7 +959,7 @@ export const LeaseTreemapSvg: React.FC<{
               strokeDasharray={isContested ? '5 2' : undefined}
             />
             {rw > 90 && rh > 42 && (
-              <>
+              <g clipPath={`url(#${clipId})`}>
                 <text
                   x={rect.x + pad + 8}
                   y={rect.y + pad + 18}
@@ -955,8 +968,21 @@ export const LeaseTreemapSvg: React.FC<{
                   fill={pal.textPrimary}
                   fontFamily={pal.monoFont}
                 >
-                  {baseName.slice(0, Math.floor((rw - 16) / 7))}
+                  {baseName.slice(0, Math.floor((rw - (isContested ? 54 : 16)) / 7))}
                 </text>
+                {isContested && rw > 110 && (
+                  <text
+                    x={rect.x + pad + rw - 8}
+                    y={rect.y + pad + 17}
+                    textAnchor="end"
+                    fontSize={9}
+                    fontWeight={700}
+                    fill={pal.red}
+                    fontFamily={pal.monoFont}
+                  >
+                    WAIT
+                  </text>
+                )}
                 {rh > 62 && dirName && (
                   <text
                     x={rect.x + pad + 8}
@@ -971,14 +997,12 @@ export const LeaseTreemapSvg: React.FC<{
                 <text
                   x={rect.x + pad + 8}
                   y={rect.y + pad + rh - 14}
-                  fontSize={10}
+                  fontSize={9.5}
                   fontWeight={600}
                   fill={pal.textPrimary}
                   fontFamily={pal.monoFont}
                 >
-                  {lease.handle} · {ttlLabel}
-                  {symbolCount > 0 ? ` · ${symbolCount} sym` : ''}
-                  {isContested ? ' · WAITER' : ''}
+                  {bottomText}
                 </text>
                 <rect
                   x={rect.x + pad + 8}
@@ -988,7 +1012,7 @@ export const LeaseTreemapSvg: React.FC<{
                   rx={1.5}
                   fill={isContested ? pal.red : stroke}
                 />
-              </>
+              </g>
             )}
           </g>
         );
