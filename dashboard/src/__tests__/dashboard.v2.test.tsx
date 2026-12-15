@@ -12,7 +12,9 @@ describe('buildAgentQueues', () => {
   const byHandle = (h: string) => queues.find((q) => q.agent.handle === h)!;
 
   it('puts unread mentions past the read cursor into each agent inbox, never own posts', () => {
-    expect(byHandle('@verifier').inbox.map((m) => m.seq)).toEqual([6, 8, 9]);
+    // #6 is the PR #51 review request: it shows once, as the "Review PR #51" task.
+    expect(byHandle('@verifier').inbox.map((m) => m.seq)).toEqual([8, 9]);
+    expect(byHandle('@verifier').tasks.map((t) => t.reason)).toContain('Review PR #51');
     expect(byHandle('@builder-b').inbox.map((m) => m.seq)).toEqual([9, 10]);
     expect(byHandle('@builder-a').inbox.map((m) => m.seq)).toEqual([10]);
     for (const q of queues) {
@@ -79,7 +81,7 @@ describe('Dashboard', () => {
 
     const verifier = screen.getByTestId('agent-@verifier');
     expect(within(verifier).getByText('Waiting')).toBeInTheDocument();
-    expect(within(verifier).getByText(/PR #51 ready for cross-model verification/)).toBeInTheDocument();
+    expect(within(verifier).getByText(/Review PR #51/)).toBeInTheDocument();
     expect(within(verifier).getByText('Antigravity · MACBOOK-PRO-M4')).toBeInTheDocument();
 
     const a = screen.getByTestId('agent-@builder-a');
@@ -94,5 +96,30 @@ describe('Dashboard', () => {
   it('has no steering controls: the only button connects to live data', () => {
     render(<App initialMode="simulation" tickIntervalMs={60_000} />);
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Connect live']);
+  });
+});
+
+describe('buildAgentQueues after a verdict', () => {
+  it('drops the review from the verifier and tells the author what happens next', () => {
+    const snap = createV2SimulationSnapshot(NOW);
+    const pr = snap.active_tasks.find((t) => t.reviewer_handle === '@verifier' && t.status === 'in_review')!;
+    for (const [verdict, authorReason] of [
+      ['approve', 'Approved, waiting to merge'],
+      ['request_changes', 'Changes requested'],
+    ] as const) {
+      const after = {
+        ...snap,
+        active_tasks: snap.active_tasks.map((t) => (t === pr ? { ...t, review_verdict: verdict } : t)),
+      };
+      const qs = buildAgentQueues(after);
+      const verifier = qs.find((q) => q.agent.handle === '@verifier')!;
+      expect(verifier.tasks.some((q) => q.task.task_id === pr.task_id)).toBe(false);
+      const author = qs.find((q) => q.agent.handle === pr.assignee_handle)!;
+      const authored = [author.now, ...author.tasks.map((q) => q.task)].some((t) => t?.task_id === pr.task_id);
+      expect(authored).toBe(true);
+      if (author.now?.task_id !== pr.task_id) {
+        expect(author.tasks.find((q) => q.task.task_id === pr.task_id)!.reason).toBe(authorReason);
+      }
+    }
   });
 });

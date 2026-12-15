@@ -48,7 +48,9 @@ function agentStatus(q: AgentQueue): { label: string; dot: Dot } {
     case 'parked_waiting':
       return { label: 'Waiting', dot: 'warning' };
     case 'reviewing':
-      return { label: 'Reviewing', dot: 'accent' };
+      // The room keeps "reviewing" after the last verdict; with no open review it is idle.
+      if (q.now) return { label: 'Reviewing', dot: 'accent' };
+      return { label: 'Idle', dot: 'neutral' };
     default:
       return q.now ? { label: 'Working', dot: 'success' } : { label: 'Idle', dot: 'neutral' };
   }

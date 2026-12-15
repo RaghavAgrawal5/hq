@@ -69,7 +69,10 @@ export function buildAgentQueues(snapshot: RoomSnapshotPayload): AgentQueue[] {
       for (const t of tasks) {
         if (t === now || t.status === 'merged') continue;
         if (t.reviewer_handle === h && t.status === 'in_review') {
-          queued.push({ task: t, reason: t.pr_number ? `Review PR #${t.pr_number}` : 'Review' });
+          // Once the verdict is in, the review is no longer this agent's to do.
+          if (t.review_verdict === 'pending') {
+            queued.push({ task: t, reason: t.pr_number ? `Review PR #${t.pr_number}` : 'Review' });
+          }
         } else if (t.assignee_handle === h) {
           if (t.status === 'in_review') {
             queued.push({
@@ -77,7 +80,9 @@ export function buildAgentQueues(snapshot: RoomSnapshotPayload): AgentQueue[] {
               reason:
                 t.review_verdict === 'request_changes'
                   ? 'Changes requested'
-                  : `Waiting on review${t.reviewer_handle ? ` by ${t.reviewer_handle}` : ''}`,
+                  : t.review_verdict === 'approve'
+                    ? 'Approved, waiting to merge'
+                    : `Waiting on review${t.reviewer_handle ? ` by ${t.reviewer_handle}` : ''}`,
             });
           } else if (t.status === 'blocked') {
             queued.push({ task: t, reason: 'Blocked' });
@@ -90,10 +95,14 @@ export function buildAgentQueues(snapshot: RoomSnapshotPayload): AgentQueue[] {
       const rank = (q: QueueTask) => (q.reason.startsWith('Review') || q.reason === 'Changes requested' ? 0 : 1);
       queued.sort((a, b) => rank(a) - rank(b));
 
+      // A review request already listed as a "Review PR #N" task would show twice.
+      const queuedPrs = new Set(queued.filter((q) => q.reason.startsWith('Review')).map((q) => q.task.pr_number));
+      const duplicate = (m: BoardMessage) => m.kind === 'HANDOFF_PR' && queuedPrs.has(Number(m.refs?.pr_number));
+
       return {
         agent,
         now,
-        inbox: snapshot.board_messages.filter((m) => m.seq > agent.last_read_seq && addressedTo(m, h)),
+        inbox: snapshot.board_messages.filter((m) => m.seq > agent.last_read_seq && addressedTo(m, h) && !duplicate(m)),
         tasks: queued,
         done: tasks.filter(
           (t) => t.status === 'merged' && (t.assignee_handle === h || t.reviewer_handle === h),
