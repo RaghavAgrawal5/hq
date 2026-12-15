@@ -192,6 +192,48 @@ func (m *Manager) CreateWorktree(ctx context.Context, handle, taskID, slug, base
 }
 
 // ListWorktrees parses `git worktree list --porcelain`.
+// HideFromCommits keeps a file the daemon writes into a worktree (the task-scoped AGENTS.md)
+// out of the agent's commits. Tracked at the branch: skip-worktree in that worktree's own
+// index, so the repo's real copy is never rewritten on merge. Untracked: an entry in the
+// shared info/exclude.
+// ponytail: info/exclude is repo-wide, so an untracked root copy in the main checkout is
+// ignored by `git add -A` too; per-worktree excludes need extensions.worktreeConfig.
+func (m *Manager) HideFromCommits(ctx context.Context, worktreeDir, rel string) error {
+	if _, _, err := runGit(ctx, worktreeDir, nil, "ls-files", "--error-unmatch", "--", rel); err == nil {
+		_, stderr, err := runGit(ctx, worktreeDir, nil, "update-index", "--skip-worktree", "--", rel)
+		if err != nil {
+			return fmt.Errorf("gitops: skip-worktree %s: %v: %s", rel, err, strings.TrimSpace(stderr))
+		}
+		return nil
+	}
+	common, _, err := runGit(ctx, worktreeDir, nil, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return fmt.Errorf("gitops: locate common git dir: %w", err)
+	}
+	common = strings.TrimSpace(common)
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(worktreeDir, common)
+	}
+	excludePath := filepath.Join(common, "info", "exclude")
+	pattern := "/" + filepath.ToSlash(rel)
+	existing, _ := os.ReadFile(excludePath)
+	for _, line := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(line) == pattern {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(excludePath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(excludePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "\n# mesh-daemon: task-scoped file written into agent worktrees\n%s\n", pattern)
+	return err
+}
+
 func (m *Manager) ListWorktrees(ctx context.Context) ([]WorktreeInfo, error) {
 	out, stderr, err := runGit(ctx, m.RepoRoot, nil, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -779,6 +821,32 @@ func (m *Manager) StagedDiff(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("gitops: staged diff: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	return out, nil
+}
+
+// BranchDiff returns the files and unified diff the branch checked out in dir committed
+// since it left base (three-dot: relative to the merge-base, so later commits on base don't show).
+func (m *Manager) BranchDiff(ctx context.Context, dir, base string) ([]string, string, error) {
+	if dir == "" {
+		dir = m.RepoRoot
+	}
+	if base == "" {
+		base = "main"
+	}
+	names, stderr, err := runGit(ctx, dir, nil, "diff", "--name-only", base+"...HEAD")
+	if err != nil {
+		return nil, "", fmt.Errorf("gitops: branch diff vs %s: %w (%s)", base, err, strings.TrimSpace(stderr))
+	}
+	diff, _, err := runGit(ctx, dir, nil, "diff", base+"...HEAD")
+	if err != nil {
+		return nil, "", err
+	}
+	var files []string
+	for _, f := range strings.Split(names, "\n") {
+		if f = strings.TrimSpace(f); f != "" {
+			files = append(files, filepath.ToSlash(f))
+		}
+	}
+	return files, diff, nil
 }
 
 // ChangedFiles returns modified + untracked files in dir (excluding .mesh/).

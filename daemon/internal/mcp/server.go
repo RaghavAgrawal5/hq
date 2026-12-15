@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -661,6 +662,7 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 			_ = e.Store.UpsertTask(*task)
 
 			_, _ = adapters.WriteWorktreeCodexAgents(wtPath, task, e.Project, e.DaemonBinary)
+			_ = e.Git.HideFromCommits(ctx, wtPath, "AGENTS.md")
 		}
 
 		sess.mu.Lock()
@@ -1037,14 +1039,19 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		}
 
 		headSHA := ""
-		var changed []string
+		changed := []string{} // never null: the room rejects refs.paths = null
 		if e.Git != nil {
 			headSHA, _ = e.Git.HeadSHA(ctx, wtPath)
-			changed, _ = e.Git.ChangedFiles(ctx, wtPath)
-			if diff, err := e.Git.StagedDiff(ctx, wtPath); err == nil && diff != "" {
-				if findings := e.Scrubber.Scan(diff); len(findings) > 0 {
-					return nil, HandoffPROutput{}, fmt.Errorf("handoff blocked: %d secret(s) detected in staged diff (%s)", len(findings), findings[0].Rule)
-				}
+			// The PR is what the branch committed since main, plus anything still uncommitted.
+			files, diff, _ := e.Git.BranchDiff(ctx, wtPath, e.Project.DefaultBranch)
+			pending, _ := e.Git.ChangedFiles(ctx, wtPath)
+			changed = appendUnique(changed, files...)
+			changed = appendUnique(changed, pending...)
+			if staged, err := e.Git.StagedDiff(ctx, wtPath); err == nil {
+				diff += staged
+			}
+			if findings := e.Scrubber.Scan(diff); len(findings) > 0 {
+				return nil, HandoffPROutput{}, fmt.Errorf("handoff blocked: %d secret(s) detected in branch diff (%s)", len(findings), findings[0].Rule)
 			}
 		}
 
@@ -1796,4 +1803,13 @@ func (e *Engine) syncFor(handle string) *syncclient.Client {
 		return c
 	}
 	return e.Sync
+}
+
+func appendUnique(dst []string, items ...string) []string {
+	for _, it := range items {
+		if !slices.Contains(dst, it) {
+			dst = append(dst, it)
+		}
+	}
+	return dst
 }

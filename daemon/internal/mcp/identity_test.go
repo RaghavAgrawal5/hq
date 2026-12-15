@@ -3,8 +3,13 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/meshhq/daemon/internal/config"
+	"github.com/meshhq/daemon/internal/gitops"
 	"github.com/meshhq/daemon/internal/lease"
 	"github.com/meshhq/daemon/internal/protocol"
 	syncclient "github.com/meshhq/daemon/internal/sync"
@@ -217,5 +223,145 @@ func TestEachLocalAgentGetsItsOwnRoomSocket(t *testing.T) {
 			t.Fatalf("expected 2 sockets joined as @builder-a and @builder-b, got %v", joinsByConn)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An agent commits, then hands off. The room must get the HANDOFF_PR with the files the
+// branch changed (it rejects refs.paths = null), and a secret committed on the branch
+// must block the handoff even though nothing is staged any more.
+func TestHandoffAfterCommitReachesRoomAndScansBranch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var handoffs []protocol.BoardPostPayload
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var env protocol.Envelope
+			if json.Unmarshal(data, &env) != nil || env.Type != protocol.EventBoardPost {
+				continue
+			}
+			var raw map[string]any
+			_ = json.Unmarshal(env.Payload, &raw)
+			if refs, _ := raw["refs"].(map[string]any); refs != nil {
+				if v, has := refs["paths"]; has && v == nil {
+					t.Errorf("BOARD_POST carried refs.paths = null")
+				}
+			}
+			var p protocol.BoardPostPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			if p.Kind == protocol.KindHandoffPR {
+				mu.Lock()
+				handoffs = append(handoffs, p)
+				mu.Unlock()
+			}
+		}
+	}))
+	defer edge.Close()
+
+	repo := initTestGitRepo(t)
+	store, err := lease.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, id := range []string{"T-1", "T-2"} {
+		if err := store.UpsertTask(protocol.TaskRecord{TaskID: id, SprintID: "s1", Title: "task " + id, Status: "ready",
+			WriteScope: []string{"src/" + id + "/**"}, DependsOn: []string{}, Priority: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc := syncclient.NewClient(syncclient.Config{EdgeURL: edge.URL, Repo: "meshhq/handoff", Handle: "@builder-a",
+		DeviceID: "dev-1", DevBypassToken: "dev", InitialBackoff: 20 * time.Millisecond}, store)
+	sc.Start(ctx)
+	eng := NewEngine(repo, config.DefaultProjectConfig("meshhq/handoff", "main"), store, gitops.NewManager(repo), sc, "@builder-a", "dev-1", nil)
+	ts := httptest.NewServer(eng.HTTPHandler())
+	defer ts.Close()
+	for deadline := time.Now().Add(3 * time.Second); !sc.IsConnected() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	commitIn := func(wt, rel, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(wt, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "-A"}, {"-c", "user.name=a", "-c", "user.email=a@x.invalid", "commit", "-qm", "work"}} {
+			if out, err := exec.Command("git", append([]string{"-C", wt}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+	}
+	call := func(s *mcp.ClientSession, tool string, args map[string]any, out any) error {
+		r, err := s.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			return err
+		}
+		if r.IsError {
+			b, _ := json.Marshal(r.Content)
+			return fmt.Errorf("%s", b)
+		}
+		return DecodeToolResult(r, out)
+	}
+
+	// Clean branch: handoff reaches the room with the committed file listed.
+	s := dialMCP(t, ctx, ts.URL, "claude")
+	var j JoinSwarmOutput
+	var c ClaimTaskOutput
+	if err := call(s, "mesh_join_swarm", claudeArgs, &j); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(s, "mesh_claim_task", map[string]any{"task_id": "T-1"}, &c); err != nil || !c.Claimed {
+		t.Fatalf("claim: %+v %v", c, err)
+	}
+	commitIn(*c.WorktreePath, "src/T-1/store.go", "package store\n")
+	var h HandoffPROutput
+	if err := call(s, "mesh_handoff_pr", map[string]any{"task_id": "T-1", "title": "store", "summary": "s", "test_evidence": "go test ok"}, &h); err != nil {
+		t.Fatalf("handoff: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := len(handoffs)
+		mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(handoffs) != 1 {
+		t.Fatalf("room got %d HANDOFF_PR posts, want 1", len(handoffs))
+	}
+	paths, _ := handoffs[0].Refs["paths"].([]any)
+	mu.Unlock()
+	if len(paths) != 1 || paths[0] != "src/T-1/store.go" {
+		t.Fatalf("HANDOFF_PR refs.paths = %v, want [src/T-1/store.go]", paths)
+	}
+
+	// Committed secret: handoff is blocked even though the staged diff is empty.
+	s2 := dialMCP(t, ctx, ts.URL, "codex")
+	if err := call(s2, "mesh_join_swarm", codexArgs, &j); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(s2, "mesh_claim_task", map[string]any{"task_id": "T-2"}, &c); err != nil || !c.Claimed {
+		t.Fatalf("claim T-2: %+v %v", c, err)
+	}
+	commitIn(*c.WorktreePath, "src/T-2/config.go", "package cfg\n\nconst token = \"ghp_"+strings.Repeat("a1B2", 9)+"\"\n")
+	err = call(s2, "mesh_handoff_pr", map[string]any{"task_id": "T-2", "title": "cfg", "summary": "s", "test_evidence": "ok"}, &h)
+	if err == nil || !strings.Contains(err.Error(), "secret") {
+		t.Fatalf("handoff with a committed GitHub token should be blocked, got err=%v", err)
 	}
 }

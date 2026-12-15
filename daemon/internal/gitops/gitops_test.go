@@ -151,3 +151,58 @@ func TestGitVersionAndWorktreeShadowWIPConflictRadar(t *testing.T) {
 		t.Fatalf("RemoveWorktree failed: %v", err)
 	}
 }
+
+// The daemon writes a task-scoped AGENTS.md into each worktree; `git add -A` by the agent must
+// not pick it up, or every PR carries it and the repo's own AGENTS.md gets overwritten on merge.
+func TestHideFromCommitsKeepsWorktreeAgentsMDOutOfCommits(t *testing.T) {
+	ctx := context.Background()
+	for _, tracked := range []bool{false, true} {
+		repo := initTempRepo(t)
+		git := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@example.com"}, args...)...)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		if tracked {
+			if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("# repo-wide instructions\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(repo, "add", "AGENTS.md")
+			git(repo, "commit", "-qm", "add AGENTS.md")
+		}
+		m := NewManager(repo)
+		wt, err := m.CreateWorktree(ctx, "@builder-a", "T-1", "store", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt.Path, "AGENTS.md"), []byte("# task-scoped T-1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.HideFromCommits(ctx, wt.Path, "AGENTS.md"); err != nil {
+			t.Fatalf("tracked=%v: %v", tracked, err)
+		}
+		if err := m.HideFromCommits(ctx, wt.Path, "AGENTS.md"); err != nil { // idempotent
+			t.Fatalf("tracked=%v second call: %v", tracked, err)
+		}
+		if st := git(wt.Path, "status", "--porcelain"); st != "" {
+			t.Fatalf("tracked=%v: AGENTS.md still visible to git: %q", tracked, st)
+		}
+		if err := os.WriteFile(filepath.Join(wt.Path, "work.go"), []byte("package app\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(wt.Path, "add", "-A")
+		if files := git(wt.Path, "diff", "--cached", "--name-only"); files != "work.go" {
+			t.Fatalf("tracked=%v: agent commit would contain %q, want only work.go", tracked, files)
+		}
+		if tracked {
+			if b, _ := os.ReadFile(filepath.Join(repo, "AGENTS.md")); string(b) != "# repo-wide instructions\n" {
+				t.Fatalf("main checkout AGENTS.md changed: %q", b)
+			}
+		}
+	}
+}

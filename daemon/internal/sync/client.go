@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -578,6 +579,10 @@ func (c *Client) handleInbound(raw []byte) {
 	}
 
 	switch env.Type {
+	case protocol.EventError:
+		// The room rejected a frame we sent (schema, limits, halt). Nothing else surfaces it.
+		log.Printf("edge rejected a frame from %s: %s", c.Handle(), truncate140(string(env.Payload)))
+
 	case protocol.EventRoomSnapshot:
 		var snap protocol.RoomSnapshotPayload
 		if err := json.Unmarshal(env.Payload, &snap); err != nil {
