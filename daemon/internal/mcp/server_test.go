@@ -911,3 +911,138 @@ func TestMultiAgentStreamableHTTPJoinWithDefaultHandleAssignsDistinctHandles(t *
 		t.Fatalf("expected non-join fallback to DefaultHandle @builder-a, got %+v err=%v", b5, err)
 	}
 }
+
+func TestBootstrapPresenceReclaimAndRemoteDeviceIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Case 1: Daemon startup AGENT_JOIN pre-populated @builder-a with this daemon's DeviceID ("dev-1").
+	proj := config.DefaultProjectConfig("meshhq/gate4-bootstrap-reclaim", "main")
+	store1, err := lease.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store1.Close()
+
+	// Simulate SprintRoomDO echoing daemon startup bootstrap presence into local SQLite store
+	if err := store1.UpsertPresence(protocol.AgentPresence{
+		Handle:         "@builder-a",
+		AgentRuntime:   protocol.RuntimeClaudeCode,
+		ModelFamily:    protocol.ModelAnthropic,
+		DeviceID:       "dev-1",
+		Role:           protocol.RoleBuilder,
+		State:          protocol.PresenceActive,
+		WaitingOn:      []string{},
+		LastActivityMs: protocol.NowMs(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng1 := NewEngine(t.TempDir(), proj, store1, nil, nil, "@builder-a", "dev-1", nil)
+	ts1 := httptest.NewServer(eng1.HTTPHandler())
+	defer ts1.Close()
+
+	dial := func(endpoint, name string) *mcp.ClientSession {
+		t.Helper()
+		cli := mcp.NewClient(&mcp.Implementation{Name: name, Version: "2.0.0"}, nil)
+		sess, err := cli.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             endpoint,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = sess.Close() })
+		return sess
+	}
+
+	s1 := dial(ts1.URL+"/mcp", "mcp-session-1")
+	s2 := dial(ts1.URL+"/mcp", "mcp-session-2")
+	s3 := dial(ts1.URL+"/mcp", "mcp-session-3")
+	s4 := dial(ts1.URL+"/mcp", "mcp-session-4")
+
+	// Session 1 MUST reclaim our own daemon's bootstrap @builder-a (no ghost handle!)
+	r1, err := s1.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "claude_code", "model_family": "anthropic"},
+	})
+	if err != nil {
+		t.Fatalf("s1 join: %v", err)
+	}
+	var j1 JoinSwarmOutput
+	if err := DecodeToolResult(r1, &j1); err != nil || j1.Handle != "@builder-a" || j1.SwarmSize != 1 {
+		t.Fatalf("expected s1 to reclaim bootstrap @builder-a (size 1), got %+v err=%v", j1, err)
+	}
+
+	// Session 2 MUST get @builder-b (size 2)
+	r2, err := s2.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "antigravity", "model_family": "google"},
+	})
+	if err != nil {
+		t.Fatalf("s2 join: %v", err)
+	}
+	var j2 JoinSwarmOutput
+	if err := DecodeToolResult(r2, &j2); err != nil || j2.Handle != "@builder-b" || j2.SwarmSize != 2 {
+		t.Fatalf("expected s2 -> @builder-b (size 2), got %+v err=%v", j2, err)
+	}
+
+	// Session 3 MUST get @verifier (size 3)
+	r3, err := s3.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "codex", "model_family": "openai", "preferred_role": "verifier"},
+	})
+	if err != nil {
+		t.Fatalf("s3 join: %v", err)
+	}
+	var j3 JoinSwarmOutput
+	if err := DecodeToolResult(r3, &j3); err != nil || j3.Handle != "@verifier" || j3.SwarmSize != 3 {
+		t.Fatalf("expected s3 -> @verifier (size 3), got %+v err=%v", j3, err)
+	}
+
+	// Session 4 MUST hit SWARM_FULL
+	r4, err := s4.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "claude_code", "model_family": "anthropic"},
+	})
+	if err == nil && (r4 == nil || !r4.IsError) {
+		t.Fatalf("expected 4th session to fail with SWARM_FULL, got %+v", r4)
+	}
+
+	// Case 2: Remote Device 2 ("dev-2") starts with DefaultHandle="@builder-a" while Device 1 ("dev-1") holds @builder-a.
+	// Device 2's first session MUST NOT steal Device 1's @builder-a; it must receive @builder-b!
+	store2, err := lease.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+	if err := store2.UpsertPresence(protocol.AgentPresence{
+		Handle:         "@builder-a",
+		AgentRuntime:   protocol.RuntimeClaudeCode,
+		ModelFamily:    protocol.ModelAnthropic,
+		DeviceID:       "dev-1",
+		Role:           protocol.RoleBuilder,
+		State:          protocol.PresenceActive,
+		WaitingOn:      []string{},
+		LastActivityMs: protocol.NowMs(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng2 := NewEngine(t.TempDir(), proj, store2, nil, nil, "@builder-a", "dev-2", nil)
+	ts2 := httptest.NewServer(eng2.HTTPHandler())
+	defer ts2.Close()
+
+	sRemote := dial(ts2.URL+"/mcp", "remote-dev2-client")
+	rRemote, err := sRemote.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mesh_join_swarm",
+		Arguments: map[string]any{"runtime": "codex", "model_family": "openai"},
+	})
+	if err != nil {
+		t.Fatalf("remote dev2 join: %v", err)
+	}
+	var jRemote JoinSwarmOutput
+	if err := DecodeToolResult(rRemote, &jRemote); err != nil || jRemote.Handle != "@builder-b" || jRemote.SwarmSize != 2 {
+		t.Fatalf("expected remote dev-2 NOT to steal dev-1's @builder-a (should get @builder-b, size 2), got %+v err=%v", jRemote, err)
+	}
+}

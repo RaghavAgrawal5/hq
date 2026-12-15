@@ -53,11 +53,12 @@ type Engine struct {
 	E2EEKey       []byte
 	DaemonBinary  string
 
-	prCounter atomic.Int64
-	mu        sync.RWMutex
-	wipScanMu sync.Mutex
-	prAuthors map[int]prRecord
-	parkTasks map[string]*ParkTaskStatus
+	prCounter              atomic.Int64
+	mu                     sync.RWMutex
+	wipScanMu              sync.Mutex
+	bootstrapHandleClaimed bool
+	prAuthors              map[int]prRecord
+	parkTasks              map[string]*ParkTaskStatus
 }
 
 type prRecord struct {
@@ -410,15 +411,44 @@ func (e *Engine) registerTools(srv *mcp.Server, sess *SessionState) {
 		if devID == "" {
 			devID = sess.DeviceID
 		}
-		existingHandle := ""
-		if sess.Joined || sess.ExplicitHandle {
-			existingHandle = sess.Handle
-		}
+		joined := sess.Joined
+		explicit := sess.ExplicitHandle
+		sessHandle := sess.Handle
 		sess.mu.RUnlock()
+
+		existingHandle := ""
+		claimedBootstrap := false
+		if joined || explicit {
+			existingHandle = sessHandle
+		} else if e.DefaultHandle != "" {
+			prefRole := strings.ToLower(strings.TrimSpace(in.PreferredRole))
+			if prefRole != protocol.RoleVerifier || e.DefaultHandle == protocol.HandleVerifier {
+				e.mu.Lock()
+				if !e.bootstrapHandleClaimed {
+					p, _ := e.Store.GetPresence(e.DefaultHandle)
+					if p == nil || p.DeviceID == e.DeviceID || p.State == protocol.PresenceOffline {
+						existingHandle = e.DefaultHandle
+						e.bootstrapHandleClaimed = true
+						claimedBootstrap = true
+					}
+				}
+				e.mu.Unlock()
+			}
+		}
 
 		presence, err := e.Store.JoinSwarm(in.Runtime, in.ModelFamily, in.ModelName, devID, in.PreferredRole, existingHandle)
 		if err != nil {
+			if claimedBootstrap {
+				e.mu.Lock()
+				e.bootstrapHandleClaimed = false
+				e.mu.Unlock()
+			}
 			return nil, JoinSwarmOutput{}, err
+		}
+		if e.DefaultHandle != "" && presence.Handle == e.DefaultHandle {
+			e.mu.Lock()
+			e.bootstrapHandleClaimed = true
+			e.mu.Unlock()
 		}
 
 		sess.mu.Lock()
