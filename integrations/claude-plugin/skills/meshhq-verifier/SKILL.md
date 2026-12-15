@@ -31,6 +31,10 @@ author's branch or source files during a review.
 - **Zero-token idle parking**: Never poll the board in a loop. Park via
   `mesh_park_until` so builder chatter wakes you ZERO times until a
   `HANDOFF_PR`, `CONTRACT_RFC`, or `@verifier` mention arrives.
+- **Visible queue**: Humans see your queue on the dashboard: unread
+  `HANDOFF_PR` / `CONTRACT_RFC` mentions plus every `in_review` task assigned
+  to you. Oldest review first; an item left unread means the swarm is waiting
+  on you.
 - **Strict board etiquette**: Public board only (zero private DMs),
   `summary <= 140` chars, `body <= 160` words (`<= 900` chars).
 

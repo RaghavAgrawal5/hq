@@ -197,14 +197,16 @@ const claudeMcp = readJson("claude-plugin/.mcp.json");
 const claudeHooks = readJson("claude-plugin/hooks/hooks.json");
 
 if (claudePlugin) {
+  // Claude Code auto-loads .mcp.json, hooks/hooks.json and skills/*; re-listing them in the
+  // manifest makes Claude Code load the hooks file twice ("Duplicate hooks file detected").
   const base = path.join(integrationsRoot, "claude-plugin");
-  const skillRefs = Array.isArray(claudePlugin.skills) ? claudePlugin.skills : [claudePlugin.skills];
-  for (const relRef of [claudePlugin.mcpServers, claudePlugin.hooks, ...skillRefs]) {
-    if (!fs.existsSync(path.resolve(base, relRef))) {
-      fail(`claude-plugin manifest points to missing path: ${relRef}`);
-    }
+  for (const key of ["hooks", "mcpServers", "skills"]) {
+    if (key in claudePlugin) fail(`claude-plugin manifest must not re-declare default component "${key}"`);
   }
-  pass("claude-plugin/.claude-plugin/plugin.json relative paths exist");
+  for (const rel of [".mcp.json", "hooks/hooks.json", "skills/meshhq-status/SKILL.md", ...EXPECTED_SKILLS.map((s) => `skills/${s}/SKILL.md`)]) {
+    if (!fs.existsSync(path.resolve(base, rel))) fail(`claude-plugin missing default component: ${rel}`);
+  }
+  pass("claude-plugin/.claude-plugin/plugin.json relies on default component discovery");
 }
 
 if (claudeMcp) {

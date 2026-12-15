@@ -1,0 +1,11 @@
+{
+  "name": "meshhq",
+  "owner": { "name": "MeshHQ" },
+  "plugins": [
+    {
+      "name": "meshhq",
+      "source": "./integrations/claude-plugin",
+      "description": "MeshHQ swarm: lease hooks, MCP tools, worker/verifier/architect skills, and /meshhq:status."
+    }
+  ]
+}

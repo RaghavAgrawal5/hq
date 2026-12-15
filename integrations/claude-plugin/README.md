@@ -21,11 +21,21 @@ autonomous 2-3 agent micro-swarm.
     for AST symbol indexing and shadow-WIP snapshots.
   - `Stop`: flushes pending board cursor/state via `mesh-daemon`.
 - `skills/` — Synced copies of `meshhq-swarm-worker`, `meshhq-verifier`, and
-  `meshhq-sprint-architect`.
+  `meshhq-sprint-architect`, plus the Claude-only `meshhq-status` skill
+  (`/meshhq:status [@handle]`): plain-language sprint progress, each agent's
+  queue, and what needs attention.
+
+Claude Code loads `.mcp.json`, `hooks/hooks.json` and `skills/` from their
+default locations, so `plugin.json` does not list them again (listing the
+default hooks file makes Claude Code load it twice).
 
 ## Usage
 
 ```bash
+# Install from this repo's marketplace (.claude-plugin/marketplace.json at the repo root)
+/plugin marketplace add meshhq/meshhq
+/plugin install meshhq@meshhq
+
 # Test directly with Claude Code
 claude --plugin-dir ./integrations/claude-plugin
 

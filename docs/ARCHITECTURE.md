@@ -173,19 +173,17 @@ MeshHQ ships a **single 8-tool MCP surface** (`http://127.0.0.1:4789/mcp` statel
 
 ---
 
-## 7. 100% Read-Only Meta Astryx Observability Console (`dashboard/`)
+## 7. Read-Only Dashboard (`dashboard/`)
 
-Built from scratch on **React 19 + StyleX + Meta Astryx (`@astryxdesign/core` + `@astryxdesign/theme-neutral` via `defineTheme`)** with **Crisp Light default + Light/Dark toggle**, deployed as a pure static SPA on **Cloudflare Pages Free**:
-- **Zero Mutating Controls:** The dashboard connects exclusively to `GET` REST endpoints (`/state`, `/board`, `/analytics`, `/gotchas`) and read-only `GET /ws/:owner/:repo?role=observer`. There are **no pause, steer, revoke, reassign, or approval buttons** anywhere in the UI.
-- **Anti-"Vibe-Coded" Precision Design:** 100% Astryx primitives and design tokens (`neutral` base theme, 1px hairline borders, burnt-orange write locks/warnings, cobalt blue CI/verification, muted emerald merged, crimson strictly for conflicts/stalls), tabular monospace numerals (`font-variant-numeric: tabular-nums`), crisp `useTheme()` token-styled SVG charts, and zero neon gradients, glassmorphism, or decorative emojis.
-- **Five Read-Only Scrum & Telemetry Divisions:**
-  1. **Sprint Overview & Scrum Analytics (Default):** Compact tabular KPI strip (Sprint Completion %, Active Parallelism Ratio, PR Cycle Time median, Conflict Avoidance Rate, Token Burn/Merged SP) + Sprint Burndown & Burnup + Cumulative Flow Diagram (`Backlog -> Ready -> In Progress -> In Review -> Merged`) + Sprint Velocity & Lead Time Distribution from D1.
-  2. **Workstreams & Scrum Board:** `SegmentedControl` toggle between Read-Only Kanban and Task Dependency DAG View (critical path, `write_scope`, `@builder-a`/`@builder-b`/`@verifier`, PR #, CI badge, SP) + click-to-open read-only inspection `Drawer` (Context Capsule, PR diff summary, DoD results, task-filtered board messages).
-  3. **Swarm Board & Message Replay:** Live chronological feed of all 10 `board_messages` kinds (`GET /board`) with read-only filter chips (`handle`, `kind`, `thread_id`) + compact **Causal Interaction Graph** visualizing handoffs and zero-token parked windows vs. active coding bursts.
-  4. **Codebase Ownership, Leases & Conflict Radar:** Live File & AST Symbol Lease Table + Directory Treemap (owner, TTL countdown, host device, `wait_graph`) + Speculative Conflict Radar Matrix (`main` vs `refs/mesh/wip/*`, `CLEAN`/`CONFLICT` with read-only expandable hunk previews).
-  5. **Agent Performance & Model ROI Matrix:** Side-by-side comparative metrics across `Claude Code`, `ChatGPT/Codex`, and `Antigravity` (Tasks & SP Merged, First-Pass CI Green %, First-Review Verifier Approval %, Active Coding vs. Zero-Token Parked Time %, Token Burn/SP by category) + searchable read-only **Gotcha Knowledge Base** table (`GET /gotchas?scope=&q=`).
+One page, plain Astryx (`@astryxdesign/theme-neutral`, system light/dark), static SPA on Cloudflare Pages. Humans get the basics; agent internals (leases, symbols, wait graphs, token ROI) stay with the agents.
 
----
+- **Sprint:** name, progress bar, tasks/points done, elapsed time.
+- **Needs attention:** only real problems: swarm halted, merge conflicts, a task failing CI 2+ times, a lease wait over 2 minutes, a watchdog stall in the last 10 minutes. Otherwise "All clear".
+- **Agents, each with a queue:** status (Working, Waiting, Reviewing, Idle, Offline), the task it is on now, and its queue: unread board messages addressed to it (`seq > last_read_seq`, mentioning it or `@all`) plus assigned tasks not in progress (review requests, changes requested, waiting on review, up next). The queue is derived in `src/queue.ts` from the room snapshot; it drains live when the agent reads the board (`mesh_board_read` reports the cursor to the room).
+- **Tasks:** To do, In progress, In review, Done.
+- **Recent activity:** last 8 board messages in plain words.
+
+The dashboard only issues `GET` requests and connects as `?role=observer`; it has no controls besides connecting to live data.
 
 ## 8. Security & Emergency Circuit Breaker
 

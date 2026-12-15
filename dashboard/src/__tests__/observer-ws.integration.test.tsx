@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import { App } from '../App';
 import {
@@ -93,8 +92,7 @@ describe('MeshHQ V2 Read-Only Observer WebSocket Integration', () => {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   });
 
-  it('connects strictly as ?role=observer, stays passive, and projects live V2 DO events across divisions', async () => {
-    const user = userEvent.setup();
+  it('connects as ?role=observer, stays passive, and updates agent queues live', async () => {
     const recordedRequests: Array<{ method: string; url: string }> = [];
     const { fetchImpl, snapshot } = createGetOnlyFetchMock(recordedRequests);
 
@@ -109,150 +107,62 @@ describe('MeshHQ V2 Read-Only Observer WebSocket Integration', () => {
       />,
     );
 
-    // 1. Verify observer WebSocket handshake URL
     await waitFor(() => {
       expect(serverSocket).not.toBeNull();
       expect(connectedUrl).toBe('/ws/meshhq/meshhq?role=observer');
     });
+    await waitFor(() => expect(screen.getByText('Live')).toBeInTheDocument());
 
-    await waitFor(() => {
-      expect(screen.getByText('Live WSS')).toBeInTheDocument();
-    });
-
-    // 2. Push ROOM_SNAPSHOT + invalid JSON frame (must ignore safely) + MERGE_RIPPLE + BOARD_POST + LEASE_YIELD
     const now = Date.now();
-    await act(async () => {
+    const send = (type: string, payload: unknown, ts = now) =>
       serverSocket!.send(
-        JSON.stringify({
-          id: 'env-snap-1',
-          ts: now,
-          repo: 'meshhq/meshhq',
-          sender_id: 'sprint-room-do',
-          type: 'ROOM_SNAPSHOT',
-          payload: snapshot,
-        }),
+        JSON.stringify({ id: `env-${type}-${ts}`, ts, repo: 'meshhq/meshhq', sender_id: 'sprint-room-do', type, payload }),
       );
+
+    // Snapshot + malformed frame (ignored) + a new prompt for @builder-a
+    await act(async () => {
+      send('ROOM_SNAPSHOT', snapshot);
       serverSocket!.send('{ malformed-json-frame');
-      serverSocket!.send(
-        JSON.stringify({
-          id: 'env-ripple-1',
-          ts: now + 100,
-          repo: 'meshhq/meshhq',
-          sender_id: 'github-webhook',
-          type: 'MERGE_RIPPLE',
-          payload: {
-            default_branch: 'main',
-            head_sha: 'deadbeef1234',
-            merged_pr_number: 54,
-            merged_task_id: 'T-203',
-            changed_files: ['daemon/internal/git/worktree.go'],
-            unblocked_task_ids: ['T-206'],
-            pushed_at_ms: now + 100,
-          },
-        }),
-      );
-      serverSocket!.send(
-        JSON.stringify({
-          id: 'env-post-1',
-          ts: now + 150,
-          repo: 'meshhq/meshhq',
-          sender_id: '@verifier',
-          type: 'BOARD_POST',
-          payload: {
-            seq: 11,
-            sprint_id: 'sprint-04',
-            thread_id: 't-206-ready',
-            author_handle: '@verifier',
-            mentions: ['@builder-a', '@builder-b'],
-            kind: 'VERIFY_VERDICT',
-            summary: 'Live WS verdict: PR #54 merged cleanly and unlocked T-206',
-            body: 'Cross-model review approved and CI passed on first pass.',
-            refs: { task_id: 'T-203', pr_number: 54, outcome: 'APPROVE' },
-            scrubbed: true,
-            created_at_ms: now + 150,
-          },
-        }),
-      );
-      serverSocket!.send(
-        JSON.stringify({
-          id: 'env-yield-1',
-          ts: now + 200,
-          repo: 'meshhq/meshhq',
-          sender_id: '@builder-a',
-          type: 'LEASE_YIELD',
-          payload: {
-            from_handle: '@builder-a',
-            to_handle: '@builder-b',
-            paths: ['daemon/internal/ipc/server.go'],
-            task_id: 'T-205',
-            intent: 'Live WS atomic yield handoff',
-            new_expires_at_ms: now + 90_000,
-          },
-        }),
+      send(
+        'BOARD_POST',
+        {
+          seq: 11,
+          sprint_id: 'sprint-04',
+          thread_id: 't-206',
+          author_handle: '@verifier',
+          mentions: ['@builder-a'],
+          kind: 'VERIFY_VERDICT',
+          summary: 'Changes requested on PR #52: missing timeout test',
+          body: 'Add a test for the 90s TTL path.',
+          created_at_ms: now + 100,
+        },
+        now + 100,
       );
     });
 
-    // Verify MERGE_RIPPLE updated top utility bar HEAD SHA
-    await waitFor(() => {
-      expect(screen.getByText('main@deadbee')).toBeInTheDocument();
-    });
+    const cardA = () => screen.getByTestId('agent-@builder-a');
+    await waitFor(() =>
+      expect(within(cardA()).getByText(/Changes requested on PR #52/)).toBeInTheDocument(),
+    );
 
-    // Verify BOARD_POST appears live in Division 3
-    await user.click(screen.getByRole('button', { name: /Swarm Board/i }));
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Live WS verdict: PR #54 merged cleanly and unlocked T-206/i),
-      ).toBeInTheDocument();
-    });
-
-    // Verify LEASE_YIELD transferred ownership live in Division 4 (first lease ls-201 selected by default)
-    await user.click(screen.getByRole('button', { name: /Ownership & Radar/i }));
-    await waitFor(() => {
-      expect(screen.getByText('Live WS atomic yield handoff')).toBeInTheDocument();
-      expect(screen.getAllByText(/EXCLUSIVE · YIELDED/i).length).toBeGreaterThanOrEqual(2);
-    });
-
-    // Verify Division 5 gotcha search dispatches strictly GET /gotchas?q=alarm
-    await user.click(screen.getByRole('button', { name: /Agent ROI & Gotchas/i }));
-    const searchInput = screen.getByPlaceholderText(/Search gotchas, files, handles/i);
-    await user.type(searchInput, 'alarm');
-
-    await waitFor(() => {
-      expect(
-        recordedRequests.some(
-          (r) => r.method === 'GET' && r.url.includes('/api/repos/meshhq/meshhq/gotchas?q=alarm'),
-        ),
-      ).toBe(true);
-    });
-
-    // Verify MESHHQ_SWARM_HALT circuit breaker banner renders live
+    // Agent reads the board: cursor advances, queue drains live
     await act(async () => {
-      serverSocket!.send(
-        JSON.stringify({
-          id: 'env-halt-1',
-          ts: now + 300,
-          repo: 'meshhq/meshhq',
-          sender_id: 'sprint-room-do',
-          type: 'ROOM_SNAPSHOT',
-          payload: { ...snapshot, swarm_halted: true },
-        }),
-      );
+      send('AGENT_PRESENCE', { handle: '@builder-a', state: 'active', last_read_seq: 11 }, now + 200);
     });
+    await waitFor(() =>
+      expect(within(cardA()).queryByText(/Changes requested on PR #52/)).not.toBeInTheDocument(),
+    );
 
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Swarm Circuit Breaker Engaged \(MESHHQ_SWARM_HALT=true\)/i),
-      ).toBeInTheDocument();
+    // Circuit breaker surfaces as attention item
+    await act(async () => {
+      send('ROOM_SNAPSHOT', { ...snapshot, swarm_halted: true }, now + 300);
     });
+    await waitFor(() => expect(screen.getByTestId('attention')).toHaveTextContent(/Swarm halted/));
 
-    // Verify ZERO mutating frames were ever sent over WebSocket and ALL HTTP calls were GET
+    // Strictly read-only: zero WS frames sent, only GET over HTTP
     expect(receivedClientFrames).toEqual([]);
     expect(recordedRequests.length).toBeGreaterThan(0);
     expect(recordedRequests.every((r) => r.method === 'GET')).toBe(true);
-
-    // Ensure filtered table matches live GET result
-    const kbTable = screen.getByTestId('gotcha-kb-table');
-    expect(within(kbTable).getByText(/alarm scheduling/i)).toBeInTheDocument();
 
     unmount();
   });

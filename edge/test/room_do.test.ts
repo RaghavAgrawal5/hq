@@ -819,4 +819,48 @@ describe("V2 Gate 1: Autonomous Micro-Swarm, Shared Board, Parked Waits, Deadloc
     ws4!.close();
     wsObs.close();
   });
+  it("keeps one presence slot when a joined socket re-joins with a new device_id (daemon bootstrap then MCP join)", async () => {
+    const repo = "meshhq/v2-rejoin";
+    const obsCookie = await mintObserverSessionCookie("obs-rejoin");
+    const cred = await pairDeviceAndMintJwt({ repo, deviceId: "dev_LAPTOP", handle: "@builder-a", agentRuntime: "claude_code", observerCookie: obsCookie });
+    const ws = await connectAgentWs(repo, cred.jwt);
+
+    const first = await joinSwarmAgent({ ws, repo, deviceId: "dev_LAPTOP", runtime: "claude_code", modelFamily: "anthropic" });
+    const again = await joinSwarmAgent({ ws, repo, deviceId: "DESKTOP-WSL2", runtime: "claude_code", modelFamily: "anthropic" });
+    expect(again.handle).toBe(first.handle);
+
+    const stub = env.SPRINT_ROOM.get(env.SPRINT_ROOM.idFromName(repo));
+    const handles = await runInDurableObject(stub, async (_inst: SprintRoomDO, state) =>
+      state.storage.sql.exec<{ handle: string; device_id: string }>(`SELECT handle, device_id FROM agent_presence`).toArray()
+    );
+    expect(handles).toEqual([{ handle: first.handle, device_id: "DESKTOP-WSL2" }]);
+    ws.close();
+  });
+  it("does not mark a peer's unread request as read when the author posts after it", async () => {
+    const repo = "meshhq/v2-cursor";
+    const obsCookie = await mintObserverSessionCookie("obs-cursor");
+    const [ca, cb] = await Promise.all([
+      pairDeviceAndMintJwt({ repo, deviceId: "CUR-A", handle: "@builder-a", agentRuntime: "claude_code", observerCookie: obsCookie }),
+      pairDeviceAndMintJwt({ repo, deviceId: "CUR-B", handle: "@builder-b", agentRuntime: "codex", observerCookie: obsCookie }),
+    ]);
+    const [wa, wb] = await Promise.all([connectAgentWs(repo, ca.jwt), connectAgentWs(repo, cb.jwt)]);
+    await joinSwarmAgent({ ws: wa, repo, deviceId: "CUR-A", runtime: "claude_code", modelFamily: "anthropic" });
+    await joinSwarmAgent({ ws: wb, repo, deviceId: "CUR-B", runtime: "codex", modelFamily: "openai" });
+
+    const post = async (ws: typeof wa, author: "@builder-a" | "@builder-b", mention: "@builder-a" | "@builder-b", summary: string) => {
+      const seen = ws.waitFor((m) => m.type === "BOARD_POST" && m.payload.summary === summary);
+      ws.send(makeEnvelope("BOARD_POST", repo, author, { thread_id: "t", mentions: [mention], kind: "LEASE_NEGOTIATE", summary, body: summary, scrubbed: true }));
+      await seen;
+    };
+    await post(wb, "@builder-b", "@builder-a", "B asks A for a file");
+    await post(wa, "@builder-a", "@builder-b", "A posts something else");
+
+    const stub = env.SPRINT_ROOM.get(env.SPRINT_ROOM.idFromName(repo));
+    const cursorA = await runInDurableObject(stub, async (_i: SprintRoomDO, state) =>
+      state.storage.sql.exec<{ last_read_seq: number }>(`SELECT last_read_seq FROM agent_presence WHERE handle = '@builder-a'`).one().last_read_seq
+    );
+    expect(cursorA).toBe(0);
+    wa.close();
+    wb.close();
+  });
 });

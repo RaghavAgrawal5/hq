@@ -65,6 +65,8 @@ interface SocketAttachment {
   device_id: string | null;
   user_login: string | null;
   repo: string;
+  /** Set once this socket completed AGENT_JOIN (handle was assigned, not just claimed at connect). */
+  joined?: boolean;
 }
 
 type BoardMessageRow = {
@@ -1847,8 +1849,16 @@ export class SprintRoomDO extends DurableObject<Env> {
   ): Promise<void> {
     const now = Date.now();
     const p = env.payload;
+    // A socket that already holds a handle is re-identifying (e.g. the daemon's
+    // bootstrap join followed by its MCP client's mesh_join_swarm with a new
+    // device_id). Keep its own slot instead of minting a ghost second agent.
+    const ownAtt = this.getAttachment(ws);
+    const rejoinHandle =
+      ownAtt?.joined && isWorkerHandle(ownAtt.handle) ? ownAtt.handle : undefined;
     const existingRows = this.getAllPresenceRows();
-    const existingMembers: ExistingSwarmMember[] = existingRows.map((r) => ({
+    const existingMembers: ExistingSwarmMember[] = existingRows
+      .filter((r) => r.handle !== rejoinHandle)
+      .map((r) => ({
       handle: r.handle,
       device_id: r.device_id,
       agent_runtime: r.agent_runtime,
@@ -1872,7 +1882,7 @@ export class SprintRoomDO extends DurableObject<Env> {
         preferred_role: p.preferred_role,
         preferred_handle: isWorkerHandle(p.requested_handle)
           ? p.requested_handle
-          : undefined,
+          : rejoinHandle,
       },
       sprintNeedsArchitect
     );
@@ -1896,6 +1906,7 @@ export class SprintRoomDO extends DurableObject<Env> {
       device_id: p.device_id,
       user_login: prevAtt?.user_login ?? null,
       repo: env.repo,
+      joined: true,
     } satisfies SocketAttachment);
 
     this.ctx.storage.sql.exec(
@@ -2149,11 +2160,14 @@ export class SprintRoomDO extends DurableObject<Env> {
       created_at_ms: now,
     });
 
-    // Advance author's last_read_seq & last_activity_ms
+    // Advance author's cursor past its own post ONLY if it had read everything
+    // before it; otherwise unread peer messages would silently vanish from its queue.
     this.ctx.storage.sql.exec(
       `UPDATE agent_presence
-       SET last_read_seq = MAX(last_read_seq, ?), last_activity_ms = ?
+       SET last_read_seq = CASE WHEN last_read_seq >= ? THEN ? ELSE last_read_seq END,
+           last_activity_ms = ?
        WHERE handle = ?`,
+      saved.seq - 1,
       saved.seq,
       now,
       authorHandle
@@ -2609,6 +2623,16 @@ export class SprintRoomDO extends DurableObject<Env> {
         lastSeq,
         handle
       );
+      // Let observers drain this agent's queue right away.
+      const row = this.ctx.storage.sql
+        .exec<AgentPresenceRow>(`SELECT * FROM agent_presence WHERE handle = ?`, handle)
+        .toArray()[0];
+      if (row) {
+        this.broadcastEnvelope(
+          makeEnvelope("AGENT_PRESENCE", env.repo, handle, this.rowToPresence(row)),
+          { exclude: ws }
+        );
+      }
     }
 
     this.sendEnvelope(

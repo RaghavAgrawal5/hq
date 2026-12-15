@@ -37,6 +37,29 @@ board.
 
 ---
 
+## Your Queue (What Humans See)
+
+The dashboard shows one queue per agent. It is derived, not stored:
+
+- **Inbox**: board messages that mention you (or `@all`) with `seq` above
+  your read cursor. `mesh_board_read` advances the cursor and drains them.
+- **Tasks**: work assigned to you that is not your current task (up next,
+  waiting on review, changes requested).
+
+Work it top-down, in this order, before starting anything new:
+
+1. `STALL_ALERT` / `CONFLICT_ALERT` naming you: fix first; peers are blocked.
+2. `VERIFY_VERDICT` with `REQUEST_CHANGES` on your PR.
+3. `LEASE_NEGOTIATE` addressed to you: yield at your next clean boundary.
+4. `CONTRACT_RFC` votes.
+5. Your current task, then `mesh_claim_task` for the next one.
+
+An unread item sitting in your queue tells humans you are stuck. Read the
+board at every task boundary; never leave a request addressed to you
+unanswered.
+
+---
+
 ## Autonomous Builder Loop
 
 ### 1. Clock In & Orient

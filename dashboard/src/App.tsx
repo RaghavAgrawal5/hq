@@ -1,39 +1,30 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { AppShell } from '@astryxdesign/core/AppShell';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
+import { Card } from '@astryxdesign/core/Card';
 import { Code } from '@astryxdesign/core/Code';
+import { Grid } from '@astryxdesign/core/Grid';
+import { Heading } from '@astryxdesign/core/Heading';
 import { HStack } from '@astryxdesign/core/HStack';
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
-import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
+import { List, ListItem } from '@astryxdesign/core/List';
+import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Text } from '@astryxdesign/core/Text';
 import { Theme } from '@astryxdesign/core/theme';
 import { TopNav, TopNavHeading } from '@astryxdesign/core/TopNav';
 import { VStack } from '@astryxdesign/core/VStack';
+import { themes, defaultThemeSlug } from './astryx-themes';
 import { DEFAULT_REPO } from './data/simulationFixtures';
-import { AgentRoiGotchasDivision } from './divisions/AgentRoiGotchasDivision';
-import { OwnershipRadarDivision } from './divisions/OwnershipRadarDivision';
-import { SprintOverviewDivision } from './divisions/SprintOverviewDivision';
-import { SwarmBoardDivision } from './divisions/SwarmBoardDivision';
-import { WorkstreamsDivision } from './divisions/WorkstreamsDivision';
-import {
-  useObserverRoom,
-  type ObserverConnectionMode,
-  type ObserverConnectionStatus,
-} from './hooks/useObserverRoom';
-import { meshhqTheme } from './themes/meshhqTheme';
-import { formatElapsedSince, shortSha } from './utils/format';
-
-export type DivisionId = 'overview' | 'workstreams' | 'board' | 'ownership' | 'roi';
-export type ColorMode = 'light' | 'dark';
+import { useObserverRoom, type ObserverConnectionMode } from './hooks/useObserverRoom';
+import { buildAgentQueues, buildAttention, KIND_LABEL, type AgentQueue } from './queue';
+import type { AgentPresenceRecord, BoardMessage, TaskRecord, TaskStatus } from './types/protocol';
+import { formatElapsedSince, formatRelativeTime } from './utils/format';
 
 export interface AppProps {
   repo?: string;
   initialMode?: ObserverConnectionMode;
-  initialDivision?: DivisionId;
-  initialColorMode?: ColorMode;
   apiBaseUrl?: string;
   wsBaseUrl?: string;
   authToken?: string;
@@ -41,323 +32,272 @@ export interface AppProps {
   tickIntervalMs?: number;
 }
 
-const DIVISION_TITLES: Record<DivisionId, string> = {
-  overview: 'Sprint Overview & Scrum Analytics',
-  workstreams: 'Workstreams & Scrum Board',
-  board: 'Swarm Board & Replay',
-  ownership: 'Ownership, Leases & Conflict Radar',
-  roi: 'Agent ROI & Gotcha Knowledge Base',
+type Dot = 'success' | 'warning' | 'error' | 'accent' | 'neutral';
+
+const RUNTIME: Record<AgentPresenceRecord['agent_runtime'], string> = {
+  claude_code: 'Claude Code',
+  codex: 'Codex',
+  chatgpt: 'ChatGPT',
+  antigravity: 'Antigravity',
 };
 
-function parseInitialDivision(fallback: DivisionId): DivisionId {
-  if (typeof window === 'undefined') return fallback;
-  const param = new URLSearchParams(window.location.search).get('division');
-  if (
-    param === 'overview' ||
-    param === 'workstreams' ||
-    param === 'board' ||
-    param === 'ownership' ||
-    param === 'roi'
-  ) {
-    return param;
-  }
-  return fallback;
-}
-
-function parseInitialColorMode(fallback: ColorMode): ColorMode {
-  if (typeof window === 'undefined') return fallback;
-  const param = new URLSearchParams(window.location.search).get('mode');
-  if (param === 'light' || param === 'dark') {
-    return param;
-  }
-  return fallback;
-}
-
-function connectionDotVariant(
-  status: ObserverConnectionStatus,
-): 'success' | 'accent' | 'warning' | 'error' | 'neutral' {
-  switch (status) {
-    case 'connected':
-      return 'success';
-    case 'simulated':
-      return 'accent';
-    case 'connecting':
-    case 'reconnecting':
-      return 'warning';
-    case 'disconnected':
-      return 'error';
+function agentStatus(q: AgentQueue): { label: string; dot: Dot } {
+  switch (q.agent.state) {
+    case 'offline':
+      return { label: 'Offline', dot: 'neutral' };
+    case 'parked_waiting':
+      return { label: 'Waiting', dot: 'warning' };
+    case 'reviewing':
+      return { label: 'Reviewing', dot: 'accent' };
+    default:
+      return q.now ? { label: 'Working', dot: 'success' } : { label: 'Idle', dot: 'neutral' };
   }
 }
 
-function connectionStatusLabel(status: ObserverConnectionStatus): string {
-  switch (status) {
-    case 'connected':
-      return 'Live WSS';
-    case 'simulated':
-      return 'Simulation';
-    case 'connecting':
-      return 'Connecting';
-    case 'reconnecting':
-      return 'Reconnecting';
-    case 'disconnected':
-      return 'Offline';
-  }
-}
+const COLUMNS: Array<{ title: string; statuses: TaskStatus[] }> = [
+  { title: 'To do', statuses: ['backlog', 'ready', 'blocked'] },
+  { title: 'In progress', statuses: ['in_progress'] },
+  { title: 'In review', statuses: ['in_review'] },
+  { title: 'Done', statuses: ['merged'] },
+];
+
+const taskLabel = (t: TaskRecord) => `${t.task_id} · ${t.title}`;
+
+const MessageRow: React.FC<{ msg: BoardMessage; nowMs: number }> = ({ msg, nowMs }) => (
+  <ListItem
+    align="first-line"
+    startContent={<Badge label={KIND_LABEL[msg.kind]} />}
+    label={msg.summary}
+    description={
+      <Text type="supporting">
+        {msg.author_handle} · {formatRelativeTime(msg.created_at_ms, nowMs)}
+      </Text>
+    }
+  />
+);
+
+const AgentCard: React.FC<{ q: AgentQueue; nowMs: number }> = ({ q, nowMs }) => {
+  const status = agentStatus(q);
+  const pending = q.inbox.length + q.tasks.length;
+  return (
+    <div data-testid={`agent-${q.agent.handle}`}>
+      <Card padding={5}>
+        <VStack gap={4}>
+          <HStack gap={2} vAlign="start">
+            <VStack gap={0.5}>
+              <Heading level={3}>{q.agent.handle}</Heading>
+              <Text type="supporting">
+                {RUNTIME[q.agent.agent_runtime]} · {q.agent.device_id}
+              </Text>
+            </VStack>
+            <div style={{ marginInlineStart: 'auto' }}>
+              <HStack gap={1.5} vAlign="center">
+                <StatusDot variant={status.dot} label={status.label} />
+                <Text size="sm" weight="medium">
+                  {status.label}
+                </Text>
+              </HStack>
+            </div>
+          </HStack>
+
+          <VStack gap={1}>
+            <Text type="label" color="secondary">
+              Now
+            </Text>
+            <Text>{q.now ? taskLabel(q.now) : 'Nothing in progress'}</Text>
+          </VStack>
+
+          <VStack gap={1}>
+            <Text type="label" color="secondary">
+              Queue · {pending}
+            </Text>
+            {pending === 0 ? (
+              <Text type="supporting">Empty</Text>
+            ) : (
+              <List density="compact" edge="flush">
+                {q.inbox.map((m) => (
+                  <MessageRow key={`m${m.seq}`} msg={m} nowMs={nowMs} />
+                ))}
+                {q.tasks.map(({ task, reason }) => (
+                  <ListItem
+                    key={`t${task.task_id}`}
+                    startContent={<Badge label="Task" />}
+                    label={taskLabel(task)}
+                    description={<Text type="supporting">{reason}</Text>}
+                  />
+                ))}
+              </List>
+            )}
+          </VStack>
+
+          <Text type="supporting">
+            {q.done} done · last seen {formatRelativeTime(q.agent.last_activity_ms, nowMs)}
+          </Text>
+        </VStack>
+      </Card>
+    </div>
+  );
+};
 
 export const App: React.FC<AppProps> = ({
   repo = DEFAULT_REPO,
   initialMode = 'auto',
-  initialDivision = 'overview',
-  initialColorMode = 'light',
   apiBaseUrl,
   wsBaseUrl,
   authToken,
   fetchImpl,
   tickIntervalMs = 1000,
 }) => {
-  const [division, setDivision] = useState<DivisionId>(() =>
-    parseInitialDivision(initialDivision),
-  );
-  const [colorMode, setColorMode] = useState<ColorMode>(() =>
-    parseInitialColorMode(initialColorMode),
-  );
+  const room = useObserverRoom({ repo, initialMode, apiBaseUrl, wsBaseUrl, authToken, fetchImpl, tickIntervalMs });
+  const { snapshot } = room.state;
+  const { sprint, active_tasks: tasks } = snapshot;
+  const nowMs = room.nowMs;
 
-  const room = useObserverRoom({
-    repo,
-    initialMode,
-    apiBaseUrl,
-    wsBaseUrl,
-    authToken,
-    fetchImpl,
-    tickIntervalMs,
-  });
+  const queues = useMemo(() => buildAgentQueues(snapshot), [snapshot]);
+  const attention = useMemo(() => buildAttention(snapshot, nowMs), [snapshot, nowMs]);
+  const activity = useMemo(() => [...snapshot.board_messages].reverse().slice(0, 8), [snapshot.board_messages]);
 
-  const { snapshot, mainHeadSha } = room.state;
-  const sprint = snapshot.sprint;
+  const merged = tasks.filter((t) => t.status === 'merged');
+  const totalPts = tasks.reduce((s, t) => s + (t.story_points ?? 1), 0);
+  const donePts = merged.reduce((s, t) => s + (t.story_points ?? 1), 0);
+  const pct = totalPts ? Math.round((donePts / totalPts) * 100) : 0;
 
-  useEffect(() => {
-    document.title = `MeshHQ — ${DIVISION_TITLES[division]}`;
-  }, [division]);
-
-  const onlineAgentCount = useMemo(
-    () => snapshot.agent_presence.filter((a) => a.state !== 'offline').length,
-    [snapshot.agent_presence],
-  );
-
-  const activeConflictCount = useMemo(
-    () => snapshot.conflict_matrix.filter((c) => c.status === 'conflict').length,
-    [snapshot.conflict_matrix],
-  );
+  const live = room.connectionStatus === 'connected';
+  const sim = room.mode === 'simulation';
+  const conn = sim ? 'Demo data' : live ? 'Live' : room.connectionStatus === 'disconnected' ? 'Offline' : 'Connecting';
 
   const topNav = (
     <TopNav
-      label="MeshHQ observability utility bar"
-      heading={
-        <TopNavHeading
-          heading="MeshHQ"
-          subheading={sprint ? sprint.name : 'Observability Console'}
-        />
-      }
-      startContent={
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <Code>{room.repo}</Code>
-          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-            main@{shortSha(mainHeadSha)}
-          </Text>
-          <Badge variant="neutral" label="Read-Only" />
-        </HStack>
-      }
+      label="MeshHQ"
+      heading={<TopNavHeading heading="MeshHQ" subheading={room.repo} />}
       endContent={
-        <HStack gap={3} vAlign="center" wrap="wrap">
+        <HStack gap={3} vAlign="center">
           <HStack gap={1.5} vAlign="center">
-            <StatusDot
-              variant={connectionDotVariant(room.connectionStatus)}
-              label={connectionStatusLabel(room.connectionStatus)}
-            />
-            <Text size="sm" weight="medium">
-              {connectionStatusLabel(room.connectionStatus)}
-            </Text>
+            <StatusDot variant={live ? 'success' : sim ? 'accent' : 'warning'} label={conn} />
+            <Text size="sm">{conn}</Text>
           </HStack>
-
-          <Text size="sm" color="secondary" hasTabularNumbers>
-            {onlineAgentCount}/{snapshot.agent_presence.length} online
-          </Text>
-
-          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-            {formatElapsedSince(sprint?.started_at_ms, room.nowMs)}
-          </Text>
-
-          <SegmentedControl
-            value={room.mode}
-            onChange={(next) => room.setMode(next === 'live' ? 'live' : 'simulation')}
-            label="Telemetry data source"
-            size="sm"
-          >
-            <SegmentedControlItem value="live" label="Live" />
-            <SegmentedControlItem value="simulation" label="Sim" />
-          </SegmentedControl>
-
-          <Button
-            label={colorMode === 'light' ? 'Dark' : 'Light'}
-            variant="secondary"
-            size="sm"
-            onClick={() => setColorMode((prev) => (prev === 'light' ? 'dark' : 'light'))}
-          />
+          {sim ? (
+            <Button label="Connect live" variant="secondary" size="sm" onClick={() => room.setMode('live')} />
+          ) : (
+            !live && <Button label="Retry" variant="secondary" size="sm" onClick={room.reconnect} />
+          )}
         </HStack>
       }
     />
   );
-
-  const sideNav = (
-    <SideNav
-      collapsible
-      footer={
-        <VStack gap={1.5}>
-          <HStack gap={1.5} vAlign="center">
-            <StatusDot
-              variant={sprint?.contracts_frozen ? 'success' : 'warning'}
-              label={sprint?.contracts_frozen ? 'Contracts frozen' : 'Contracts negotiating'}
-            />
-            <Text size="sm" weight="medium">
-              {sprint?.contracts_frozen ? 'Contracts Frozen' : 'Contracts Negotiating'}
-            </Text>
-          </HStack>
-          <Text type="supporting" size="sm" hasTabularNumbers>
-            Base {shortSha(sprint?.contract_base_sha ?? mainHeadSha)} · Seq #{snapshot.head_seq}
-          </Text>
-          {room.mode === 'live' && room.connectionStatus !== 'connected' && (
-            <Button
-              label="Retry Live WSS"
-              variant="secondary"
-              size="sm"
-              onClick={room.reconnect}
-            />
-          )}
-        </VStack>
-      }
-    >
-      <SideNavSection title="Console Divisions">
-        <SideNavItem
-          label="Sprint Overview"
-          icon="viewColumns"
-          isSelected={division === 'overview'}
-          onClick={() => setDivision('overview')}
-        />
-        <SideNavItem
-          label="Workstreams & DAG"
-          icon="calendar"
-          isSelected={division === 'workstreams'}
-          onClick={() => setDivision('workstreams')}
-          endContent={
-            <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-              {snapshot.active_tasks.length}
-            </Text>
-          }
-        />
-        <SideNavItem
-          label="Swarm Board"
-          icon="menu"
-          isSelected={division === 'board'}
-          onClick={() => setDivision('board')}
-          endContent={
-            <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-              #{snapshot.head_seq}
-            </Text>
-          }
-        />
-        <SideNavItem
-          label="Ownership & Radar"
-          icon="warning"
-          isSelected={division === 'ownership'}
-          onClick={() => setDivision('ownership')}
-          endContent={
-            activeConflictCount > 0 ? (
-              <Badge variant="error" label={`${activeConflictCount}`} />
-            ) : (
-              <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-                {snapshot.leases.length}
-              </Text>
-            )
-          }
-        />
-        <SideNavItem
-          label="Agent ROI & Gotchas"
-          icon="search"
-          isSelected={division === 'roi'}
-          onClick={() => setDivision('roi')}
-          endContent={
-            <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-              {room.gotchas.length}
-            </Text>
-          }
-        />
-      </SideNavSection>
-    </SideNav>
-  );
-
-  const haltBanner = snapshot.swarm_halted ? (
-    <Banner
-      status="error"
-      container="section"
-      title="Swarm Circuit Breaker Engaged (MESHHQ_SWARM_HALT=true)"
-      description="All swarm write leases and task claims are halted by operator environment configuration. Console remains in passive read-only observation mode."
-    />
-  ) : undefined;
 
   return (
-    <Theme theme={meshhqTheme} mode={colorMode}>
-      <AppShell
-        topNav={topNav}
-        sideNav={sideNav}
-        banner={haltBanner}
-        contentPadding={5}
-        variant="surface"
-        height="fill"
-      >
-        {division === 'overview' && (
-          <SprintOverviewDivision
-            sprint={sprint}
-            presence={snapshot.agent_presence}
-            analytics={room.analytics}
-            nowMs={room.nowMs}
-          />
-        )}
+    <Theme theme={themes[defaultThemeSlug]} mode="system">
+      <AppShell topNav={topNav} contentPadding={6} height="fill">
+        <div style={{ maxWidth: 1120, marginInline: 'auto' }}>
+          <VStack gap={8}>
+            <VStack gap={3}>
+              <Heading level={1}>{sprint ? sprint.name : 'No active sprint'}</Heading>
+              {sprint?.spec_summary && <Text color="secondary">{sprint.spec_summary}</Text>}
+              {sprint ? (
+                <>
+                  <ProgressBar label="Sprint progress" value={pct} isLabelHidden variant="success" />
+                  <Text type="supporting" hasTabularNumbers data-testid="sprint-stats">
+                    {pct}% · {merged.length}/{tasks.length} tasks done · {donePts}/{totalPts} pts ·{' '}
+                    {tasks.filter((t) => t.status === 'in_review').length} in review · running{' '}
+                    {formatElapsedSince(sprint.started_at_ms, nowMs)}
+                  </Text>
+                </>
+              ) : (
+                <Text color="secondary">
+                  Start one with <Code>mesh-daemon sprint start --spec SPEC.md</Code>
+                </Text>
+              )}
+            </VStack>
 
-        {division === 'workstreams' && (
-          <WorkstreamsDivision
-            tasks={snapshot.active_tasks}
-            boardMessages={snapshot.board_messages}
-            nowMs={room.nowMs}
-          />
-        )}
+            <section aria-label="Needs attention">
+              {attention.length === 0 ? (
+                <HStack gap={1.5} vAlign="center" data-testid="all-clear">
+                  <StatusDot variant="success" label="All clear" />
+                  <Text color="secondary">All clear. Nothing needs you.</Text>
+                </HStack>
+              ) : (
+                <div data-testid="attention">
+                  <VStack gap={2}>
+                    {attention.map((a, i) => (
+                      <Banner key={i} status={a.level === 'critical' ? 'error' : 'warning'} title={a.text} />
+                    ))}
+                  </VStack>
+                </div>
+              )}
+            </section>
 
-        {division === 'board' && (
-          <SwarmBoardDivision
-            messages={snapshot.board_messages}
-            presence={snapshot.agent_presence}
-            headSeq={snapshot.head_seq}
-            nowMs={room.nowMs}
-          />
-        )}
+            <VStack gap={3}>
+              <Heading level={2}>Agents</Heading>
+              {queues.length === 0 ? (
+                <Text color="secondary">
+                  No agents yet. Agents join with <Code>mesh_join_swarm</Code>.
+                </Text>
+              ) : (
+                <Grid columns={{ minWidth: 320 }} gap={4}>
+                  {queues.map((q) => (
+                    <AgentCard key={q.agent.handle} q={q} nowMs={nowMs} />
+                  ))}
+                </Grid>
+              )}
+            </VStack>
 
-        {division === 'ownership' && (
-          <OwnershipRadarDivision
-            leases={snapshot.leases}
-            symbolClaims={snapshot.symbol_claims}
-            waitGraph={snapshot.wait_graph}
-            conflictMatrix={snapshot.conflict_matrix}
-            nowMs={room.nowMs}
-          />
-        )}
+            <VStack gap={3}>
+              <Heading level={2}>Tasks</Heading>
+              <Grid columns={{ minWidth: 220 }} gap={4}>
+                {COLUMNS.map((col) => {
+                  const list = tasks.filter((t) => col.statuses.includes(t.status));
+                  return (
+                    <div key={col.title} data-testid={`col-${col.title}`}>
+                      <Card variant="muted" padding={4}>
+                        <VStack gap={2}>
+                          <Text type="label" color="secondary">
+                            {col.title} · {list.length}
+                          </Text>
+                          {list.length > 0 && (
+                            <List density="compact" edge="flush">
+                              {list.map((t) => (
+                                <ListItem
+                                  key={t.task_id}
+                                  label={t.title}
+                                  description={
+                                    <Text type="supporting">
+                                      {t.task_id}
+                                      {t.assignee_handle ? ` · ${t.assignee_handle}` : t.status === 'ready' ? ' · unclaimed' : ''}
+                                      {t.status === 'blocked' ? ' · blocked' : ''}
+                                      {t.pr_number != null ? ` · PR #${t.pr_number}` : ''}
+                                    </Text>
+                                  }
+                                  href={t.pr_url ?? undefined}
+                                  target={t.pr_url ? '_blank' : undefined}
+                                />
+                              ))}
+                            </List>
+                          )}
+                        </VStack>
+                      </Card>
+                    </div>
+                  );
+                })}
+              </Grid>
+            </VStack>
 
-        {division === 'roi' && (
-          <AgentRoiGotchasDivision
-            analytics={room.analytics}
-            gotchas={room.gotchas}
-            nowMs={room.nowMs}
-            onFilterGotchas={room.refreshGotchas}
-          />
-        )}
+            <VStack gap={3}>
+              <Heading level={2}>Recent activity</Heading>
+              {activity.length === 0 ? (
+                <Text color="secondary">No messages yet.</Text>
+              ) : (
+                <Card padding={2}>
+                  <List hasDividers>
+                    {activity.map((m) => (
+                      <MessageRow key={m.seq} msg={m} nowMs={nowMs} />
+                    ))}
+                  </List>
+                </Card>
+              )}
+            </VStack>
+          </VStack>
+        </div>
       </AppShell>
     </Theme>
   );

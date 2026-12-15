@@ -6,10 +6,7 @@
   "required": [
     "name",
     "version",
-    "description",
-    "mcpServers",
-    "hooks",
-    "skills"
+    "description"
   ],
   "properties": {
     "name": {
